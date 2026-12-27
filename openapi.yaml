@@ -1,0 +1,4023 @@
+openapi: 3.1.0
+info:
+  title: Envelane Control Plane API
+  version: 0.2.0
+  summary: Multi-tenant Email-as-a-Service API for Private/SMB/Enterprise mailboxes and autonomous AI Agents
+  description: |
+    Public REST, SSE, and Model Context Protocol (MCP) endpoints for managing
+    mail on Envelane Cloud and custom mail servers. Errors are returned as
+    RFC 9457 `application/problem+json` documents.
+
+    ### Audiences
+    - **Human Cloud Customers (Private / SMB / Enterprise):** Provision tenants, custom
+      domains with automated RSA-2048 DKIM and asynchronous DNS verification, human
+      mailboxes (IMAP/SMTP/JMAP, with filtered public JMAP gateway at `jmap.envelane.com`
+      and hosted client discovery on `autoconfig.envelane.com` / `autodiscover.envelane.com`),
+      aliases, quotas, and usage rollups — hosted on Managed EU Cloud or connected to
+      custom mail servers.
+    - **Autonomous AI Agents:** Provision isolated agent inboxes (zero-DNS `agent_sandbox`
+      or dedicated `agent_custom` subdomains), search mailboxes with JMAP full-text
+      queries, receive real-time events via HMAC-signed webhooks or SSE, and call eight
+      tenant-scoped tools over Streamable HTTP MCP (`/v1/mcp`).
+
+    ### Anti-Abuse & Outbound Isolation
+    Every write and outbound send is subject to two-layer guardrails: control-plane
+    rate limits (surfaced via `RateLimit-*` headers) and mail server permissions,
+    storage quotas, physical Dual-IP human/agent outbound pools, and mail server
+    abuse/rate-limit webhook signals.
+  contact:
+    name: Envelane Engineering (Servster)
+    url: https://envelane.com
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+servers:
+  - url: https://api.envelane.dev
+    description: Production control plane
+security:
+  - bearerApiKey: []
+  - oauth2: []
+tags:
+  - name: Tenants
+    description: Multi-tenant accounts, plan tiers, outbound IP pool assignment, and usage metering
+  - name: Partner
+    description: A partner's profile, API keys, and sub-tenants that share its wholesale quota pool
+  - name: Domains
+    description: Three-tier domain lifecycle (human_primary, agent_custom, agent_sandbox), DKIM keys, and async DNS verification
+  - name: Nodes
+    description: Custom mail servers, read-only preflight, discovery, non-destructive adoption, and safe unlink
+  - name: Inboxes
+    description: Human mailboxes and scoped AI agent inboxes, send policies, and instant kill-switch controls
+  - name: Shared mailboxes
+    description: Team addresses several human mailboxes of a tenant open with their own sign-in
+  - name: Messages
+    description: Structured email reading, thread replies, and guardrail-checked outbound sending
+  - name: Approvals
+    description: Human review of held outbound messages
+  - name: Realtime
+    description: Customer HMAC-signed webhooks and Server-Sent Events (SSE) streams for AI agents
+  - name: MCP
+    description: Streamable HTTP Model Context Protocol endpoint for autonomous AI agent tool-calling
+
+x-mcp-server:
+  protocolVersion: "2025-03-26"
+  transport: streamable-http
+  endpoint: /v1/mcp
+  tools:
+    - name: envelane_create_inbox
+      operationId: createInbox
+      description: Provision a new scoped AI agent inbox on an agent_sandbox or agent_custom domain.
+    - name: envelane_list_messages
+      operationId: listMessages
+      description: List recent email messages or threads in an agent inbox with optional unread/sender filters and full-text search.
+    - name: envelane_read_message
+      operationId: getMessage
+      description: Read a single email message as clean plain text/markdown with headers and attachment metadata.
+    - name: envelane_update_message
+      operationId: updateMessage
+      description: Mark read (is_unread=false) or unread, move to inbox, archive, trash or a mailbox ID, or both.
+    - name: envelane_delete_message
+      operationId: deleteMessage
+      description: Permanently delete a message. Move it to trash instead for a reversible change.
+    - name: envelane_download_attachment
+      operationId: downloadAttachment
+      description: Download up to 1 MiB as data_base64 using an attachment ID from envelane_read_message.
+    - name: envelane_send_email
+      operationId: sendMessage
+      description: Send an outbound email subject to the inbox send policy, rate limits, and recipient allowlist.
+    - name: envelane_reply_thread
+      operationId: replyMessage
+      description: Reply to an existing email thread preserving RFC 5322 Message-ID / In-Reply-To / References headers.
+
+paths:
+  /v1/tenants:
+    get:
+      operationId: listTenants
+      tags: [Tenants]
+      summary: List tenants accessible to the authenticated principal
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated list of tenants
+          headers:
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Tenant'
+                  pagination:
+                    $ref: '#/components/schemas/Pagination'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      operationId: createTenant
+      tags: [Tenants]
+      summary: Provision a new multi-tenant organization
+      description: |
+        Creates a tenant and mirrors its quotas on the mail server when supported.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTenantRequest'
+      responses:
+        '201':
+          description: Tenant created
+          headers:
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /v1/tenants/{tenant_id}:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      operationId: getTenant
+      tags: [Tenants]
+      summary: Retrieve a single tenant
+      responses:
+        '200':
+          description: Tenant details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateTenant
+      tags: [Tenants]
+      summary: Update tenant plan tier, quotas, or outbound IP pool
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTenantRequest'
+      responses:
+        '200':
+          description: Tenant updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+    delete:
+      operationId: deleteTenant
+      tags: [Tenants]
+      summary: Deprovision a tenant and schedule asynchronous cleanup
+      responses:
+        '202':
+          description: Tenant deprovisioning accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncOperation'
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/tenants/{tenant_id}/comp:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    put:
+      operationId: compTenant
+      tags: [Tenants]
+      summary: Grant a tenant a plan without a subscription
+      description: >-
+        Platform admin only. Unlocks outbound sending. Refused once a billing customer is
+        attached; a later checkout replaces the comp.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompTenantRequest'
+      responses:
+        '200':
+          description: Tenant comped
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+    delete:
+      operationId: endTenantComp
+      tags: [Tenants]
+      summary: Withdraw the comped plan of a tenant
+      description: >-
+        Platform admin only. Suspends the tenant's inboxes until it subscribes or is comped again.
+      responses:
+        '200':
+          description: Comp withdrawn
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/tenants/{tenant_id}/outbound-pool:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      operationId: getTenantOutboundPool
+      tags: [Tenants]
+      summary: Retrieve the dedicated outbound pool of a tenant and the domains that use it
+      description: Requires the scope to read domains as well.
+      responses:
+        '200':
+          description: Dedicated outbound pool
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DedicatedOutboundPool' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: assignTenantOutboundPool
+      tags: [Tenants]
+      summary: Assign a dedicated outbound pool to an Enterprise tenant
+      description: >-
+        Platform admin only. The same pool may be assigned to several tenants. Each managed domain
+        of the tenant, except its sandbox domain, moves to the pool once its SPF record contains
+        `a:` with the EHLO hostname and forward and reverse DNS of the pool agree. It uses the
+        shared pool until then.
+      requestBody:
+        description: Dedicated pool
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssignOutboundPoolRequest' }
+      responses:
+        '200':
+          description: Pool assigned
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DedicatedOutboundPool' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: unassignTenantOutboundPool
+      tags: [Tenants]
+      summary: Return a tenant to the shared outbound pools
+      description: Platform admin only. The tenant's domains use the shared pools at once.
+      responses:
+        '204':
+          description: Shared pools in use
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/tenants/{tenant_id}/usage:
+    parameters:
+      - $ref: '#/components/parameters/TenantId'
+    get:
+      operationId: getTenantUsage
+      tags: [Tenants]
+      summary: Retrieve live storage and message metering rollup for billing
+      description: Aggregates mail server disk usage and outbound send counters per inbox type.
+      responses:
+        '200':
+          description: Tenant usage report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantUsage'
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/partner:
+    get:
+      operationId: getPartner
+      tags: [Partner]
+      summary: Retrieve the partner profile, its wholesale quota pool and its usage
+      security:
+      - bearerApiKey: []
+      responses:
+        '200':
+          description: Partner
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Partner'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /v1/partner/keys:
+    get:
+      operationId: listPartnerKeys
+      tags: [Partner]
+      summary: List the API keys of the partner
+      security:
+      - bearerApiKey: []
+      responses:
+        '200':
+          description: Partner API keys
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerApiKeyList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createPartnerKey
+      tags: [Partner]
+      summary: Create an API key for the partner
+      description: The response holds the `token` of the key. It is not shown again.
+      security:
+      - bearerApiKey: []
+      requestBody:
+        description: Key
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePartnerApiKeyRequest'
+      responses:
+        '201':
+          description: Partner API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerApiKey'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /v1/partner/keys/{key_id}:
+    parameters:
+    - name: key_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    delete:
+      operationId: revokePartnerKey
+      tags: [Partner]
+      summary: Revoke an API key of the partner
+      security:
+      - bearerApiKey: []
+      responses:
+        '204':
+          description: Key revoked
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/partner/tenants:
+    get:
+      operationId: listPartnerTenants
+      tags: [Partner]
+      summary: List the sub-tenants of the partner
+      security:
+      - bearerApiKey: []
+      parameters:
+      - $ref: '#/components/parameters/Cursor'
+      - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated list of sub-tenants
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: createPartnerTenant
+      tags: [Partner]
+      summary: Create a sub-tenant within the wholesale quota pool
+      description: The sub-tenant has the Enterprise features at once and needs no subscription
+        of its own. Quotas that do not fit into the pool are a `422`.
+      security:
+      - bearerApiKey: []
+      requestBody:
+        description: Sub-tenant
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePartnerTenantRequest'
+      responses:
+        '201':
+          description: Sub-tenant created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /v1/partner/tenants/{tenant_id}:
+    parameters:
+    - $ref: '#/components/parameters/TenantId'
+    get:
+      operationId: getPartnerTenant
+      tags: [Partner]
+      summary: Retrieve a sub-tenant
+      security:
+      - bearerApiKey: []
+      responses:
+        '200':
+          description: Sub-tenant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updatePartnerTenant
+      tags: [Partner]
+      summary: Change the name or the quotas of a sub-tenant
+      description: A raised quota that does not fit into the wholesale pool is a `422`.
+      security:
+      - bearerApiKey: []
+      requestBody:
+        description: Changes
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePartnerTenantRequest'
+      responses:
+        '200':
+          description: Sub-tenant updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+    delete:
+      operationId: deletePartnerTenant
+      tags: [Partner]
+      summary: Delete a sub-tenant with its inboxes, domains, webhooks and API keys
+      description: Queues the removal and returns the operation ID.
+      security:
+      - bearerApiKey: []
+      responses:
+        '202':
+          description: Removal queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncOperation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/partner/tenants/{tenant_id}/detach:
+    parameters:
+    - $ref: '#/components/parameters/TenantId'
+    post:
+      operationId: detachPartnerTenant
+      tags: [Partner]
+      summary: Release a sub-tenant to bill directly
+      description: The tenant keeps its domains, inboxes and hosts, and its service continues for
+        14 days while it sets up its own billing. The partner loses access at once and gets the
+        quotas back. With `owner_email` that address is invited as the owner.
+      security:
+      - bearerApiKey: []
+      requestBody:
+        description: Handover
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DetachPartnerTenantRequest'
+      responses:
+        '200':
+          description: Tenant detached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/partner/tenants/{tenant_id}/resume:
+    parameters:
+    - $ref: '#/components/parameters/TenantId'
+    post:
+      operationId: resumePartnerTenant
+      tags: [Partner]
+      summary: Resume a sub-tenant the partner suspended
+      description: Refused with a `422` while the sub-tenants together exceed the wholesale pool.
+      security:
+      - bearerApiKey: []
+      responses:
+        '200':
+          description: Sub-tenant resumed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /v1/partner/tenants/{tenant_id}/suspend:
+    parameters:
+    - $ref: '#/components/parameters/TenantId'
+    post:
+      operationId: suspendPartnerTenant
+      tags: [Partner]
+      summary: Suspend a sub-tenant
+      description: Holds the outbound mail of every inbox and the sign-in to every mailbox. Domains,
+        inboxes and inbound mail stay, and so does the sub-tenant's share of the wholesale pool.
+      security:
+      - bearerApiKey: []
+      responses:
+        '200':
+          description: Sub-tenant suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tenant'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/partner/tenants/{tenant_id}/usage:
+    parameters:
+    - $ref: '#/components/parameters/TenantId'
+    get:
+      operationId: getPartnerTenantUsage
+      tags: [Partner]
+      summary: Retrieve the live storage and inbox rollup of a sub-tenant
+      security:
+      - bearerApiKey: []
+      responses:
+        '200':
+          description: Sub-tenant usage report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantUsage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /v1/domains:
+    get:
+      operationId: listDomains
+      tags: [Domains]
+      summary: List domains for a tenant
+      parameters:
+        - name: tenant_id
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: purpose
+          in: query
+          schema:
+            $ref: '#/components/schemas/DomainPurpose'
+      responses:
+        '200':
+          description: List of tenant domains
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Domain'
+    post:
+      operationId: createDomain
+      tags: [Domains]
+      summary: Register a custom human domain, agent subdomain, or zero-DNS sandbox domain
+      description: |
+        Provisions the domain and a 2048-bit RSA DKIM key on the mail server.
+        Returns the required MX, SPF, DKIM and DMARC records and retries DNS
+        verification with exponential backoff. Sandbox domains (`agent_sandbox`)
+        activate immediately without DNS verification.
+
+        With `mail_node_id` the domain is created on that mail node of the tenant, and its
+        DNS records name the node's MX host and SPF policy; this writes to the node and
+        needs the scope `nodes:write` on top of `domains:write`. `agent_sandbox` with
+        `mail_node_id` is a `422`, with or without a `name`: sandbox domains live on Managed Envelane Cloud only.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDomainRequest'
+            examples:
+              corporatePrimary:
+                summary: Primary company domain for human mailboxes
+                value:
+                  tenant_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                  name: northwind.example
+                  purpose: human_primary
+                  dkim_algorithm: rsa2048
+              agentSubdomain:
+                summary: Dedicated AI agent subdomain isolating outbound reputation
+                value:
+                  tenant_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                  name: agents.northwind.example
+                  purpose: agent_custom
+                  dkim_algorithm: rsa2048
+              zeroDnsSandbox:
+                summary: Instant zero-DNS sandbox domain for agent prototyping
+                value:
+                  tenant_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                  purpose: agent_sandbox
+              customNode:
+                summary: Company domain on the tenant's own mail server
+                value:
+                  tenant_id: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+                  name: northwind.example
+                  purpose: human_primary
+                  mail_node_id: 4c1f0a52-6e0b-4f0e-9a43-0d6f1d2b7c11
+      responses:
+        '201':
+          description: Domain provisioned with DNS records
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Domain'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /v1/domains/{domain_id}:
+    parameters:
+      - $ref: '#/components/parameters/DomainId'
+    get:
+      operationId: getDomain
+      tags: [Domains]
+      summary: Retrieve domain details, DKIM records, and DNS verification status
+      responses:
+        '200':
+          description: Domain resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Domain'
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: deleteDomain
+      tags: [Domains]
+      summary: Delete a provisioned domain, or unlink an adopted one
+      description: |
+        A `provisioned` domain must have no inboxes; it is deleted with its DKIM keys on
+        its mail server. An `adopted` domain is only unlinked: Envelane forgets it together
+        with its inboxes and their webhook subscriptions, and nothing on the mail node is
+        deleted or changed.
+      responses:
+        '204':
+          description: Domain deleted
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/domains/{domain_id}/hostnames:
+    parameters:
+      - $ref: '#/components/parameters/DomainId'
+    get:
+      operationId: getDomainHostnames
+      tags: [Domains]
+      summary: Retrieve the custom hostnames of a domain and their DNS records
+      responses:
+        '200':
+          description: Custom hostnames
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DomainHostnames' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      operationId: setDomainHostnames
+      tags: [Domains]
+      summary: Replace the custom hostnames of a domain
+      description: >-
+        Requires the Enterprise plan and a `human_primary` domain on Managed Envelane Cloud. A hostname
+        left out is removed. Each takes effect, with a certificate, once the domain and
+        the hostname's CNAME record are verified. The check is queued with this request and repeated
+        every 5 minutes for 72 hours.
+      requestBody:
+        description: Hostnames
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SetDomainHostnamesRequest' }
+      responses:
+        '200':
+          description: Custom hostnames
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DomainHostnames' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/domains/{domain_id}/verify:
+    parameters:
+      - $ref: '#/components/parameters/DomainId'
+    post:
+      operationId: verifyDomainDns
+      tags: [Domains]
+      summary: Trigger immediate asynchronous MX/SPF/DKIM/DMARC DNS verification
+      responses:
+        '202':
+          description: DNS verification job enqueued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncOperation'
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/nodes:
+    get:
+      operationId: listNodes
+      tags: [Nodes]
+      summary: List the tenant's custom mail servers
+      description: "Scope: `nodes:read` or `nodes:write`."
+      parameters:
+        - name: tenant_id
+          in: query
+          description: Tenant to list. Defaults to the tenant of the API key; required with the platform admin token.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of mail nodes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MailNode'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createNode
+      tags: [Nodes]
+      summary: Connect a custom mail server
+      description: |
+        Stores the node and its administrator credentials, encrypted at rest. Nothing is
+        sent to the node: run `POST /v1/nodes/{node_id}/test` next. Scope: `nodes:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateNodeRequest'
+      responses:
+        '201':
+          description: Mail node connected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailNode'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/nodes/{node_id}:
+    parameters:
+      - $ref: '#/components/parameters/NodeId'
+    get:
+      operationId: getNode
+      tags: [Nodes]
+      summary: Retrieve a mail node with its last preflight result
+      description: "Scope: `nodes:read` or `nodes:write`."
+      responses:
+        '200':
+          description: Mail node
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailNode'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateNode
+      tags: [Nodes]
+      summary: Update a mail node's name, hosts, SPF policy or credentials
+      description: |
+        `base_url` is fixed. Changing `mx_host` or `spf_policy` starts the DNS verification
+        of every domain on the node over. Scope: `nodes:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateNodeRequest'
+      responses:
+        '200':
+          description: Mail node updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailNode'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: deleteNode
+      tags: [Nodes]
+      summary: Safely unlink a mail node
+      description: |
+        Removes the node from Envelane together with Envelane's records of the
+        domains on it, their inboxes and the webhook subscriptions of those
+        inboxes, whether Envelane provisioned or adopted them.
+
+        Nothing is sent to the node: its domains, accounts, mailboxes, DKIM keys
+        and configuration stay exactly as they are, including a webhook installed
+        with `POST /v1/nodes/{node_id}/webhook`. Scope: `nodes:write`.
+      responses:
+        '204':
+          description: Mail node unlinked
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/nodes/{node_id}/test:
+    parameters:
+      - $ref: '#/components/parameters/NodeId'
+    post:
+      operationId: testNode
+      tags: [Nodes]
+      summary: Run the read-only preflight against a mail node
+      description: |
+        Checks over HTTPS that the server administrator can read
+        domains, accounts, DKIM signatures and webhooks, and stores the outcome in
+        `health_status`, `capabilities`, `last_checked_at` and `last_error`. Nothing on the
+        node changes. An unreachable or incompatible node is a `200` with that status, not
+        an error. Scope: `nodes:write`.
+      responses:
+        '200':
+          description: Mail node with the preflight result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MailNode'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/nodes/{node_id}/discover:
+    parameters:
+      - $ref: '#/components/parameters/NodeId'
+    get:
+      operationId: discoverNode
+      tags: [Nodes]
+      summary: List the domains and accounts that exist on a mail node
+      description: |
+        Reads domains, the public half of active DKIM signatures and user accounts from the
+        node, and marks what Envelane already tracks. Nothing on the node changes.
+        Scope: `nodes:write`.
+      responses:
+        '200':
+          description: Remote inventory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeDiscovery'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+
+  /v1/nodes/{node_id}/adopt:
+    parameters:
+      - $ref: '#/components/parameters/NodeId'
+    post:
+      operationId: adoptNodeObjects
+      tags: [Nodes]
+      summary: Adopt an existing domain and/or accounts of a mail node
+      description: |
+        Links what already exists on the node to Envelane without changing it: a
+        domain with one active DKIM key per algorithm, and user accounts with their
+        same-domain aliases and quota. Passwords, keys and routing on the node are
+        left alone. Adopted records have `ownership: adopted`; deleting them later
+        only unlinks them.
+
+        Accounts are adopted into the domain named by `remote_domain_id` in the
+        same request, or into `domain_id`. The request is all or nothing.
+        Scopes: `nodes:write`, plus `domains:write` for a domain and
+        `inboxes:write` for accounts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdoptNodeRequest'
+      responses:
+        '201':
+          description: Adopted domain and inboxes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeAdoption'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /v1/nodes/{node_id}/webhook:
+    parameters:
+      - $ref: '#/components/parameters/NodeId'
+    post:
+      operationId: setupNodeWebhook
+      tags: [Nodes]
+      summary: Show the manual webhook setup of a mail node, or install the webhook
+      description: |
+        Returns what to configure on the node so that it reports mail events to
+        Envelane: URL, events, the identifying header and the signing secret.
+
+        The secret is `********` unless `reveal_secret` is `true`. It is revealed
+        once per secret: a second `reveal_secret: true` is a `409` until the
+        secret is replaced with `PATCH /v1/nodes/{node_id}`
+        (`webhook_secret_revealed_at` on the node tells). The masked setup stays
+        available at any time. With
+        `register: true` Envelane installs or updates the webhook on the node
+        itself and reloads its settings; this is the only node endpoint that
+        writes to the node, and it never runs on its own. Scope: `nodes:write`,
+        also for the masked descriptor.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeWebhookRequest'
+      responses:
+        '200':
+          description: Webhook setup
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodeWebhook'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+
+  /v1/inboxes:
+    get:
+      operationId: listInboxes
+      tags: [Inboxes]
+      summary: List human mailboxes and AI agent inboxes for a tenant
+      parameters:
+        - name: tenant_id
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: inbox_type
+          in: query
+          schema:
+            $ref: '#/components/schemas/InboxType'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated list of inboxes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Inbox'
+                  pagination:
+                    $ref: '#/components/schemas/Pagination'
+    post:
+      operationId: createInbox
+      tags: [Inboxes]
+      x-mcp-tool: envelane_create_inbox
+      summary: Provision a human mailbox or scoped AI agent inbox
+      description: |
+        Creates a mail account with the requested permissions (`human`
+        with full IMAP/SMTP/JMAP or `agent` with API/JMAP-only scoped permissions and
+        outbound send policy). On `agent_sandbox` domains, `send_policy.mode` defaults
+        to `inbound_only`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInboxRequest'
+      responses:
+        '201':
+          description: Inbox provisioned
+          headers:
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Inbox'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /v1/inboxes/{inbox_id}:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+    get:
+      operationId: getInbox
+      tags: [Inboxes]
+      summary: Retrieve inbox metadata, storage usage, and active guardrail policy
+      responses:
+        '200':
+          description: Inbox resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Inbox'
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateInbox
+      tags: [Inboxes]
+      summary: Update inbox display name, aliases, storage quota, or send policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateInboxRequest'
+      responses:
+        '200':
+          description: Inbox updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Inbox'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: deleteInbox
+      tags: [Inboxes]
+      summary: Delete a provisioned inbox, or unlink an adopted one
+      description: |
+        A `provisioned` inbox is deleted from its mail server with its mail. An `adopted`
+        inbox is only unlinked: Envelane forgets it and its webhook subscriptions, and the
+        account, its password and its mail stay on the mail node. Either way any attached
+        event listener is stopped.
+      responses:
+        '204':
+          description: Inbox deleted
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/inboxes/{inbox_id}/password:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+    post:
+      operationId: resetInboxPassword
+      tags: [Inboxes]
+      summary: Replace the password of a human mailbox
+      description: |
+        Generates a new password and returns it once; Envelane does not store it. The old
+        password stops working at once, app passwords stay valid. Requires `inboxes:write`,
+        `messages:read` and `messages:send`, because the password opens all mail of the mailbox.
+      responses:
+        '200':
+          description: New password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboxPassword'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/inboxes/{inbox_id}/app-passwords:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+    get:
+      operationId: listInboxAppPasswords
+      tags: [Inboxes]
+      summary: List the app passwords of a human mailbox
+      description: Read live from the mail server, oldest first. Secrets are never returned.
+      responses:
+        '200':
+          description: App passwords
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppPasswordList'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+    post:
+      operationId: createInboxAppPassword
+      tags: [Inboxes]
+      summary: Create an app password for one device or app
+      description: |
+        Returns the `secret` once; Envelane does not store it. It signs in to the mailbox like
+        its password until it is revoked, but cannot manage credentials. Requires
+        `inboxes:write`, `messages:read` and `messages:send`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAppPasswordRequest'
+      responses:
+        '201':
+          description: App password created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedAppPassword'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/inboxes/{inbox_id}/app-passwords/{app_password_id}:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+      - name: app_password_id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      operationId: revokeInboxAppPassword
+      tags: [Inboxes]
+      summary: Revoke one app password
+      description: |
+        The mail server refuses it at once and ends its sessions. The password of the mailbox
+        and its other app passwords keep working.
+      responses:
+        '204':
+          description: App password revoked
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/inboxes/{inbox_id}/suspend:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+    post:
+      operationId: suspendInbox
+      tags: [Inboxes]
+      summary: Instant kill-switch — revoke outbound send and/or authentication on the mail server
+      description: |
+        Disables outbound sending and, optionally, authentication for the inbox in a single
+        operation. Records the policy decision as a guardrail event.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scope, reason]
+              properties:
+                scope:
+                  type: string
+                  enum: [outbound_only, full_lockout]
+                reason:
+                  type: string
+                  minLength: 3
+                  maxLength: 500
+      responses:
+        '200':
+          description: Inbox suspended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Inbox'
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/inboxes/{inbox_id}/resume:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+    post:
+      operationId: resumeInbox
+      tags: [Inboxes]
+      summary: Lift a kill-switch suspension on an inbox
+      responses:
+        '200':
+          description: Inbox resumed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Inbox'
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/inboxes/{inbox_id}/encryption:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+    get:
+      operationId: getInboxEncryption
+      tags: [Inboxes]
+      summary: Read mailbox encryption metadata
+      responses:
+        '200': { $ref: '#/components/responses/InboxEncryption' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+    patch:
+      operationId: updateInboxEncryption
+      tags: [Inboxes]
+      summary: Enroll a public key or change outbound encryption
+      description: |
+        Requires inboxes:write, messages:read and messages:send. Supply one setting. Use body_text (one public
+        S/MIME PEM certificate or armored OpenPGP key) or outbound (boolean).
+
+        Back up all private keys. Losing a key makes the messages encrypted with it unrecoverable.
+        Existing mail stays unchanged. Encrypted bodies cannot be searched. Headers remain visible.
+        JMAP drafts and their sent copies remain in plaintext, even when delivery is encrypted.
+        New mail may be stored in plaintext if the key expires.
+
+        Outbound encryption applies to external recipients when sending from the primary address.
+        The gateway uses trusted keys already in the server-wide recipient directory. It does not
+        discover keys at send time. Only platform operators can schedule automatic key discovery
+        via WKD or DNSSEC (OPENPGPKEY and SMIMEA). Operators may supply discovery alone with
+        a recipient email and method to schedule a server-wide entry for an enabled mailbox.
+        This does not replace existing entries or harvest inbound keys. Scheduling does not
+        guarantee discovery. With baseline protection, encrypted deliveries
+        show [...] as the outer subject. Without a usable trusted key, delivery falls back to plaintext.
+      requestBody:
+        description: One setting
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                body_text: { type: string, writeOnly: true }
+                discovery:
+                  type: object
+                  additionalProperties: false
+                  required: [recipient, method]
+                  properties:
+                    recipient: { type: string, format: email }
+                    method: { type: string, enum: [wkd, dnssec] }
+                outbound: { type: boolean }
+      responses:
+        '200': { $ref: '#/components/responses/InboxEncryption' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+    delete:
+      operationId: revokeInboxEncryptionKey
+      tags: [Inboxes]
+      summary: Revoke the public key for new mail without changing outbound encryption
+      responses:
+        '200': { $ref: '#/components/responses/InboxEncryption' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+
+  /v1/inboxes/{inbox_id}/vacation:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+    get:
+      operationId: getInboxVacation
+      tags: [Inboxes]
+      summary: Read out-of-office settings for a managed human mailbox
+      responses:
+        '200':
+          description: Out-of-office settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboxVacation'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+    put:
+      operationId: setInboxVacation
+      tags: [Inboxes]
+      summary: Replace out-of-office settings for a managed human mailbox
+      description: Requires `inboxes:write` and `messages:send`. Set `active` to false to disable replies.
+      requestBody:
+        description: Out-of-office settings
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InboxVacation'
+      responses:
+        '200':
+          description: Out-of-office settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboxVacation'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+
+  /v1/inboxes/{inbox_id}/messages:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+    get:
+      operationId: listMessages
+      tags: [Messages]
+      x-mcp-tool: envelane_list_messages
+      security:
+        - bearerApiKey: []
+      summary: List email messages in an inbox
+      parameters:
+        - name: folder
+          in: query
+          schema:
+            type: string
+            default: inbox
+            enum: [inbox, sent, drafts, archive, trash, spam]
+        - name: unread_only
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: from
+          in: query
+          description: Filter by sender address or domain substring
+          schema:
+            type: string
+        - name: query
+          in: query
+          description: >-
+            Full-text search over sender, recipients, subject, body and text
+            attachments. Words match whole, case-insensitively and by their stem;
+            every word must occur, and a quoted phrase matches in order. Combines
+            with the other filters.
+          schema:
+            type: string
+            minLength: 1
+        - name: thread_id
+          in: query
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated message summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, pagination]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MessageSummary'
+                  pagination:
+                    $ref: '#/components/schemas/Pagination'
+    post:
+      operationId: sendMessage
+      tags: [Messages]
+      x-mcp-tool: envelane_send_email
+      security:
+        - bearerApiKey: []
+      summary: Send an outbound email with anti-abuse checks
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessageRequest'
+      responses:
+        '202':
+          description: Message accepted for delivery (or queued for human approval if approval gate triggered)
+          headers:
+            RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+            RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+            RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendMessageResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Blocked by inbox send policy (e.g., sandbox inbound-only or disallowed recipient domain)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /v1/inboxes/{inbox_id}/messages/{message_id}:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+      - name: message_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      operationId: getMessage
+      tags: [Messages]
+      x-mcp-tool: envelane_read_message
+      security:
+        - bearerApiKey: []
+      summary: Read a full email message with LLM-friendly markdown/text and attachment metadata
+      responses:
+        '200':
+          description: Full parsed message
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateMessage
+      tags: [Messages]
+      x-mcp-tool: envelane_update_message
+      security:
+        - bearerApiKey: []
+      summary: Mark read or unread and move a message
+      description: Requires messages:read and inboxes:write.
+      requestBody:
+        description: Changes
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMessageRequest'
+      responses:
+        '204': { description: Message updated }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+    delete:
+      operationId: deleteMessage
+      tags: [Messages]
+      x-mcp-tool: envelane_delete_message
+      security:
+        - bearerApiKey: []
+      summary: Permanently delete a message
+      description: Requires messages:read and inboxes:write. Move to trash for reversible removal.
+      responses:
+        '204': { description: Message deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '502': { $ref: '#/components/responses/BadGateway' }
+
+  /v1/inboxes/{inbox_id}/messages/{message_id}/attachments/{attachment_id}:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+      - name: message_id
+        in: path
+        required: true
+        schema: { type: string }
+      - name: attachment_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: downloadAttachment
+      tags: [Messages]
+      x-mcp-tool: envelane_download_attachment
+      security:
+        - bearerApiKey: []
+      summary: Download an attachment listed on this message
+      description: Requires messages:read. Use the attachment id from getMessage.
+      responses:
+        '200':
+          description: Attachment bytes up to 1 MiB
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '413':
+          description: Attachment exceeds 1 MiB
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502': { $ref: '#/components/responses/BadGateway' }
+
+  /v1/inboxes/{inbox_id}/messages/{message_id}/reply:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+      - name: message_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - $ref: '#/components/parameters/IdempotencyKey'
+    post:
+      operationId: replyMessage
+      tags: [Messages]
+      x-mcp-tool: envelane_reply_thread
+      security:
+        - bearerApiKey: []
+        - agentToken: []
+      summary: Reply to a message preserving RFC 5322 thread headers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplyMessageRequest'
+      responses:
+        '202':
+          description: Reply accepted for delivery
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendMessageResponse'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+  /v1/inboxes/{inbox_id}/events:
+    parameters:
+      - $ref: '#/components/parameters/InboxId'
+    get:
+      operationId: streamInboxEvents
+      tags: [Realtime]
+      security:
+        - bearerApiKey: []
+        - agentToken: []
+      summary: Stream real-time inbound, delivery, bounce, and guardrail events as Server-Sent Events (SSE)
+      description: |
+        Streams events for this inbox as `text/event-stream` frames.
+      parameters:
+        - name: types
+          in: query
+          description: Comma-separated event types to subscribe to
+          schema:
+            type: string
+            example: message.received,message.bounced,guardrail.suspended
+      responses:
+        '200':
+          description: SSE event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: |
+                  Each SSE frame emits `event: <AgentEvent.type>` and `data: <AgentEvent JSON>`
+                  with periodic `: keepalive` comment frames every 25s.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/shared-mailboxes:
+    get:
+      operationId: listSharedMailboxes
+      tags: [Shared mailboxes]
+      summary: List the shared mailboxes of a tenant with their members
+      parameters:
+        - name: tenant_id
+          in: query
+          description: Defaults to the tenant of the API key; required with the platform admin token.
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Paginated list of shared mailboxes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedMailboxList'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: createSharedMailbox
+      tags: [Shared mailboxes]
+      summary: Create a shared mailbox for a team address
+      description: |
+        The mailbox has no password: its members open it with their own sign-in. It counts as a
+        human inbox of the plan. `send_policy.mode` defaults to `inbound_only`, and `sender` members
+        can send only while it allows outbound mail. Requires `inboxes:write`, `messages:read` and
+        `messages:send`, because members read all its mail.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSharedMailboxRequest'
+      responses:
+        '201':
+          description: Shared mailbox created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedMailbox'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /v1/shared-mailboxes/{shared_mailbox_id}:
+    parameters:
+      - name: shared_mailbox_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getSharedMailbox
+      tags: [Shared mailboxes]
+      summary: Retrieve a shared mailbox with its members
+      responses:
+        '200':
+          description: Shared mailbox
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedMailbox'
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateSharedMailbox
+      tags: [Shared mailboxes]
+      summary: Update the display name, aliases, storage quota, or send policy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateInboxRequest'
+      responses:
+        '200':
+          description: Shared mailbox updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedMailbox'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: deleteSharedMailbox
+      tags: [Shared mailboxes]
+      summary: Delete a shared mailbox with its mail
+      description: |
+        The members lose access at once. Their own mailboxes are not changed.
+      responses:
+        '204':
+          description: Shared mailbox deleted
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/shared-mailboxes/{shared_mailbox_id}/members/{inbox_id}:
+    parameters:
+      - name: shared_mailbox_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: inbox_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    put:
+      operationId: setSharedMailboxMember
+      tags: [Shared mailboxes]
+      summary: Add a human mailbox to a shared mailbox, or change its role
+      description: |
+        Only human mailboxes of the same tenant can be members. Setting the role a member already has
+        opens folders created since to it. Requires `inboxes:write`, `messages:read` and
+        `messages:send`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetSharedMailboxMemberRequest'
+      responses:
+        '200':
+          description: Shared mailbox with its members
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SharedMailbox'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: removeSharedMailboxMember
+      tags: [Shared mailboxes]
+      summary: End the access of a mailbox to a shared mailbox
+      responses:
+        '204':
+          description: Access ended
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/webhooks:
+    get:
+      operationId: listWebhooks
+      tags: [Realtime]
+      summary: List configured customer/agent outbound webhook subscriptions
+      parameters:
+        - name: tenant_id
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: List of webhook subscriptions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WebhookSubscription'
+    post:
+      operationId: createWebhook
+      tags: [Realtime]
+      summary: Register a webhook endpoint for real-time inbox and delivery events
+      description: |
+        Outbound webhook deliveries include `X-Envelane-Signature-256: sha256=<hex>` computed
+        over `<timestamp>.<raw_body>` using the subscription's HMAC secret, plus
+        `X-Envelane-Timestamp` and `X-Envelane-Delivery-Id`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWebhookRequest'
+      responses:
+        '201':
+          description: Webhook subscription created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookSubscription'
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  /v1/webhooks/{webhook_id}:
+    parameters:
+      - name: webhook_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getWebhook
+      tags: [Realtime]
+      summary: Retrieve a webhook subscription
+      responses:
+        '200':
+          description: Webhook subscription
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookSubscription'
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateWebhook
+      tags: [Realtime]
+      summary: Update a webhook subscription's URL, events, active status, or inbox filter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateWebhookRequest'
+      responses:
+        '200':
+          description: Updated webhook subscription
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookSubscription'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: deleteWebhook
+      tags: [Realtime]
+      summary: Delete a webhook subscription
+      responses:
+        '204':
+          description: Webhook subscription deleted
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/webhooks/{webhook_id}/rotate-secret:
+    parameters:
+      - name: webhook_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: rotateWebhookSecret
+      tags: [Realtime]
+      summary: Rotate a webhook subscription's signing secret
+      description: |
+        Generates a new `signing_secret` and returns it once in the response.
+        Set `overlap_seconds` (> 0, up to 604800) to dual-sign deliveries with
+        both the new and previous secret (`X-Envelane-Signature-256: sha256=<new>,sha256=<old>`)
+        until the window expires, or omit / pass `0` for immediate cutover.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotateWebhookSecretRequest'
+      responses:
+        '200':
+          description: Webhook subscription with new signing secret
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookSubscription'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/webhooks/{webhook_id}/test:
+    parameters:
+      - name: webhook_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: testWebhook
+      tags: [Realtime]
+      summary: Send a signed test event to a webhook subscription
+      description: |
+        Delivers a signed `webhook.test` payload through the standard public-destination
+        policy and records the attempt in delivery history.
+      responses:
+        '200':
+          description: Recorded test delivery attempt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDelivery'
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/webhooks/{webhook_id}/deliveries:
+    parameters:
+      - name: webhook_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: listWebhookDeliveries
+      tags: [Realtime]
+      summary: List recent persisted delivery attempts for a webhook subscription
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, succeeded, failed, discarded]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+      responses:
+        '200':
+          description: Recent delivery attempts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDeliveryList'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/webhooks/{webhook_id}/deliveries/{delivery_id}/replay:
+    parameters:
+      - name: webhook_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: delivery_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      operationId: replayWebhookDelivery
+      tags: [Realtime]
+      summary: Manually replay a failed or discarded webhook delivery
+      description: |
+        Idempotently enqueues a manual replay for `{delivery_id}` (the stable
+        `delivery_id` / `X-Envelane-Delivery-Id` UUID), reusing the original event payload
+        and signing with the current active secret(s). Calling replay while a replay is
+        already queued returns `202` without duplicating work; replaying an already-succeeded
+        delivery returns `409`.
+      responses:
+        '202':
+          description: Delivery queued for replay
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDelivery'
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /v1/approvals:
+    get:
+      operationId: listApprovals
+      tags: [Approvals]
+      summary: List approval requests, oldest first
+      description: Requires `messages:read`.
+      security:
+        - bearerApiKey: []
+        - oauth2: [messages:read]
+      parameters:
+        - name: tenant_id
+          in: query
+          description: Defaults to the API key's tenant. Required with the platform admin token.
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/ApprovalStatus' }
+      responses:
+        '200':
+          description: List of approval requests
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApprovalRequestList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /v1/approvals/{approval_id}/approve:
+    post:
+      operationId: approveApproval
+      tags: [Approvals]
+      summary: Approve a held message and hand it to the mail server
+      description: Requires `messages:read` and `inboxes:write`. Only pending requests can be decided.
+      security:
+        - bearerApiKey: []
+        - oauth2: [messages:read, inboxes:write]
+      parameters:
+        - $ref: '#/components/parameters/ApprovalId'
+      responses:
+        '200':
+          description: Message delivered
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApprovalRequest' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The approval request is no longer pending
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '502':
+          description: The mail server did not accept the message. The request remains pending and approval can be retried.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+
+  /v1/approvals/{approval_id}/reject:
+    post:
+      operationId: rejectApproval
+      tags: [Approvals]
+      summary: Reject a held message without sending it
+      description: Requires `messages:read` and `inboxes:write`. Only pending requests can be decided.
+      security:
+        - bearerApiKey: []
+        - oauth2: [messages:read, inboxes:write]
+      parameters:
+        - $ref: '#/components/parameters/ApprovalId'
+      responses:
+        '200':
+          description: Message dropped
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApprovalRequest' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: The approval request is no longer pending
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+
+  /v1/mcp:
+    post:
+      operationId: mcpJsonRpc
+      tags: [MCP]
+      security:
+        - agentToken: []
+        - bearerApiKey: []
+      summary: Streamable HTTP Model Context Protocol (MCP) JSON-RPC 2.0 endpoint
+      description: |
+        Allows MCP-compatible AI agents to discover (`tools/list`) and invoke (`tools/call`)
+        email tools (`envelane_create_inbox`, `envelane_list_messages`, `envelane_read_message`,
+        `envelane_update_message`, `envelane_delete_message`, `envelane_download_attachment`,
+        `envelane_send_email`, `envelane_reply_thread`) over Streamable HTTP with optional SSE
+        notifications for inbound messages.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/McpJsonRpcRequest'
+            examples:
+              listTools:
+                summary: Discover available Envelane MCP tools
+                value:
+                  jsonrpc: "2.0"
+                  id: 1
+                  method: tools/list
+                  params: {}
+              sendEmailTool:
+                summary: Invoke envelane_send_email tool
+                value:
+                  jsonrpc: "2.0"
+                  id: 2
+                  method: tools/call
+                  params:
+                    name: envelane_send_email
+                    arguments:
+                      inbox_id: 2f5b4a78-9d21-4d8e-a123-7b6543210fed
+                      to: ["vendor@partner.de"]
+                      subject: "Invoice #2026-412 Confirmation"
+                      body_markdown: "Confirmed receipt of invoice #2026-412. Payment scheduled for Friday."
+      responses:
+        '200':
+          description: JSON-RPC 2.0 MCP response (or SSE stream when client accepts `text/event-stream`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/McpJsonRpcResponse'
+            text/event-stream:
+              schema:
+                type: string
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+
+components:
+  securitySchemes:
+    bearerApiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: envl_live_key
+      description: >-
+        Tenant-scoped API key for dashboard backend, SDKs, and CI/CD provisioning, or a partner
+        API key. A partner key works inside one of its sub-tenants when the request names it in
+        the `X-Envelane-Tenant` header, in `tenant_id`, or by the ID of a record.
+    agentToken:
+      type: http
+      scheme: bearer
+      bearerFormat: envl_agent_token
+      description: Inbox-scoped least-privilege token issued to an autonomous AI agent.
+    oauth2:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://auth.envelane.com/oauth/authorize
+          tokenUrl: https://auth.envelane.com/oauth/token
+          scopes:
+            tenants:write: Create and modify tenants
+            domains:write: Manage domains and DNS verification
+            inboxes:write: Provision and suspend inboxes
+            messages:read: Read inbox messages
+            messages:send: Send outbound emails subject to guardrails
+
+  headers:
+    RateLimitLimit:
+      description: Maximum requests/sends allowed in the current window
+      schema:
+        type: integer
+    RateLimitRemaining:
+      description: Remaining quota in the current window
+      schema:
+        type: integer
+    RateLimitReset:
+      description: Seconds until the current rate-limit window resets
+      schema:
+        type: integer
+
+  parameters:
+    TenantId:
+      name: tenant_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    DomainId:
+      name: domain_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    NodeId:
+      name: node_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    InboxId:
+      name: inbox_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ApprovalId:
+      name: approval_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Client-generated key. Send and reply retain the response for 24 hours per inbox and reject reuse for a different request.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 255
+
+  responses:
+    InboxEncryption:
+      description: Encryption metadata
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              fingerprint: { type: [string, "null"] }
+              kind: { type: [string, "null"] }
+              outbound: { type: boolean }
+
+    BadRequest:
+      description: Validation failed
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Forbidden:
+      description: Insufficient permissions or blocked by anti-abuse policy
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    Conflict:
+      description: Duplicate resource, in-flight request, conflicting reuse of an idempotency key, or a state that no longer allows the request.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    UnprocessableEntity:
+      description: Well-formed request that this resource cannot carry out
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    BadGateway:
+      description: The mail node did not answer as expected
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+    TooManyRequests:
+      description: Control-plane or mail server rate limit exceeded
+      headers:
+        RateLimit-Limit: { $ref: '#/components/headers/RateLimitLimit' }
+        RateLimit-Remaining: { $ref: '#/components/headers/RateLimitRemaining' }
+        RateLimit-Reset: { $ref: '#/components/headers/RateLimitReset' }
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+
+  schemas:
+    PlanTier:
+      type: string
+      enum: [private, smb, enterprise]
+
+    OutboundIpPool:
+      type: string
+      description: "Outbound routing pool for managed mail."
+      enum: [enterprise_clean, smb_standard, private_shared, agent_dedicated, agent_sandbox]
+
+    DedicatedOutboundPool:
+      type: object
+      required: [name, ehlo_hostname, ipv4, ipv6, domains]
+      properties:
+        name: { type: string }
+        ehlo_hostname: { type: string, format: hostname }
+        ipv4: { type: string, format: ipv4 }
+        ipv6: { type: [string, "null"], format: ipv6 }
+        domains:
+          type: array
+          items:
+            type: object
+            required: [id, name, active]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string, format: hostname }
+              active:
+                type: boolean
+                description: Whether the domain sends from the pool. It uses the shared pool until its DNS is verified.
+
+    AssignOutboundPoolRequest:
+      type: object
+      required: [name, ehlo_hostname, ipv4]
+      properties:
+        name:
+          type: string
+          pattern: '^pool-[a-z0-9]+(-[a-z0-9]+)*$'
+          maxLength: 40
+        ehlo_hostname:
+          type: string
+          maxLength: 253
+          description: Its A and AAAA records are the addresses of the pool, whose PTR records name it.
+        ipv4: { type: string }
+        ipv6: { type: [string, "null"] }
+        local_ips:
+          type: array
+          items: { type: string }
+          maxItems: 2
+          description: The addresses the mail server binds, when source NAT maps them to the public ones.
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 1000
+          description: Operator audit reason (alternatively passed via X-Operator-Reason header).
+
+    DomainPurpose:
+      type: string
+      enum: [human_primary, agent_custom, agent_sandbox]
+      description: |
+        - `human_primary`: Primary customer domain for human mailboxes (`company.tld`).
+        - `agent_custom`: Optional dedicated customer subdomain for AI agents (`agents.company.tld`) isolating DKIM/DMARC reputation.
+        - `agent_sandbox`: Zero-DNS platform subdomain (`<tenant>.envelane.dev`, isolated on a separate eTLD+1 from `envelane.com`), inbound-only by default.
+
+    InboxType:
+      type: string
+      enum: [human, agent, shared]
+      description: '`shared` mailboxes are created and opened to members under `/v1/shared-mailboxes`.'
+
+    DnsCheckState:
+      type: string
+      enum: [pending, verified, failed, not_required]
+
+    Tenant:
+      type: object
+      required: [id, slug, name, plan_tier, billing_status, outbound_ip_pool, quotas, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        partner_id:
+          type: [string, "null"]
+          format: uuid
+          description: The partner that manages this sub-tenant.
+        partner_suspended_at:
+          type: [string, "null"]
+          format: date-time
+          description: Set while the partner holds this sub-tenant's outbound mail and mailbox sign-in.
+        slug:
+          type: string
+          description: Unique label; names the tenant's sandbox domain.
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        plan_tier:
+          $ref: '#/components/schemas/PlanTier'
+        billing_status:
+          type: string
+          enum: [none, comped, trialing, active, past_due, canceled, revoked]
+        outbound_ip_pool:
+          $ref: '#/components/schemas/OutboundIpPool'
+        quotas:
+          $ref: '#/components/schemas/TenantQuotas'
+        created_at:
+          type: string
+          format: date-time
+
+    TenantQuotas:
+      type: object
+      properties:
+        max_domains:
+          type: integer
+          minimum: 1
+        max_human_inboxes:
+          type: integer
+          minimum: 0
+        max_agent_inboxes:
+          type: integer
+          minimum: 0
+        max_disk_bytes:
+          type: integer
+          minimum: 1048576
+
+    CreateTenantRequest:
+      type: object
+      required: [name, plan_tier]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        plan_tier:
+          $ref: '#/components/schemas/PlanTier'
+        quotas:
+          $ref: '#/components/schemas/TenantQuotas'
+        slug:
+          type: string
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9-]*$
+          description: Derived from `name` when omitted.
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 1000
+          description: Operator audit reason (alternatively passed via X-Operator-Reason header).
+
+    UpdateTenantRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        plan_tier:
+          $ref: '#/components/schemas/PlanTier'
+        quotas:
+          $ref: '#/components/schemas/TenantQuotas'
+
+    CompTenantRequest:
+      description: Quotas left out follow the plan tier.
+      type: object
+      required: [plan_tier]
+      properties:
+        plan_tier:
+          $ref: '#/components/schemas/PlanTier'
+        quotas:
+          $ref: '#/components/schemas/TenantQuotas'
+        comp_expires_at:
+          type: string
+          format: date-time
+          nullable: true
+        reason:
+          type: string
+          minLength: 3
+          maxLength: 1000
+          description: Operator audit reason (alternatively passed via X-Operator-Reason header).
+
+    TenantUsage:
+      type: object
+      required: [tenant_id, measured_at, used_disk_bytes, max_disk_bytes, human_inboxes, agent_inboxes, outbound_sent_24h]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        measured_at:
+          type: string
+          format: date-time
+        used_disk_bytes:
+          type: integer
+          minimum: 0
+        max_disk_bytes:
+          type: integer
+          minimum: 0
+        human_inboxes:
+          type: integer
+          minimum: 0
+        agent_inboxes:
+          type: integer
+          minimum: 0
+        outbound_sent_24h:
+          type: integer
+          minimum: 0
+        bounce_rate_24h:
+          type: number
+          minimum: 0
+          maximum: 1
+
+    TenantList:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Tenant'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+
+    Partner:
+      type: object
+      required: [id, name, slug, status, dedicated_pool, quotas, usage]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended]
+        dedicated_pool:
+          type: [object, 'null']
+          required: [name, ehlo_hostname, ipv4]
+          description: The outbound pool new sub-tenants are assigned.
+          properties:
+            name:
+              type: string
+            ehlo_hostname:
+              type: string
+            ipv4:
+              type: string
+            ipv6:
+              type: [string, 'null']
+        quotas:
+          $ref: '#/components/schemas/PartnerQuotas'
+        usage:
+          $ref: '#/components/schemas/PartnerUsage'
+
+    PartnerQuotas:
+      type: object
+      required: [max_sub_tenants, max_domains, max_human_inboxes, max_agent_inboxes, max_disk_bytes]
+      description: The wholesale pool the sub-tenants share.
+      properties:
+        max_sub_tenants:
+          type: integer
+          minimum: 1
+        max_domains:
+          type: integer
+          minimum: 1
+        max_human_inboxes:
+          type: integer
+          minimum: 0
+        max_agent_inboxes:
+          type: integer
+          minimum: 0
+        max_disk_bytes:
+          type: integer
+          minimum: 1
+
+    PartnerUsage:
+      type: object
+      required: [sub_tenants, allocated, domains, human_inboxes, agent_inboxes, used_disk_bytes]
+      properties:
+        sub_tenants:
+          type: integer
+          minimum: 0
+          description: Sub-tenants that are not being removed, suspended ones included.
+        allocated:
+          type: object
+          required: [max_domains, max_human_inboxes, max_agent_inboxes, max_disk_bytes]
+          description: The quotas of all sub-tenants added up.
+          properties:
+            max_domains:
+              type: integer
+              minimum: 0
+            max_human_inboxes:
+              type: integer
+              minimum: 0
+            max_agent_inboxes:
+              type: integer
+              minimum: 0
+            max_disk_bytes:
+              type: integer
+              minimum: 0
+        domains:
+          type: integer
+          minimum: 0
+          description: Domains in use. Sandbox domains take no quota and are left out.
+        human_inboxes:
+          type: integer
+          minimum: 0
+        agent_inboxes:
+          type: integer
+          minimum: 0
+        used_disk_bytes:
+          type: integer
+          minimum: 0
+
+    PartnerScopes:
+      type: array
+      minItems: 1
+      items:
+        type: string
+        enum: ['partner:read', 'partner:write', 'api_keys:read', 'api_keys:write', 'tenants:read',
+          'tenants:write', 'domains:read', 'domains:write', 'inboxes:read', 'inboxes:write', 'messages:read',
+          'messages:send', 'webhooks:read', 'webhooks:write']
+
+    PartnerApiKey:
+      type: object
+      required: [id, name, prefix, scopes, expires_at, revoked_at, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        prefix:
+          type: string
+          description: The part of the token that identifies it.
+        scopes:
+          $ref: '#/components/schemas/PartnerScopes'
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+        revoked_at:
+          type: [string, 'null']
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        token:
+          type: string
+          description: The API key itself. Returned once, when the key is created.
+
+    PartnerApiKeyList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerApiKey'
+
+    CreatePartnerApiKeyRequest:
+      type: object
+      required: [name]
+      description: A key can only hold scopes the calling key holds. `scopes` defaults to all of them.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        expires_at:
+          type: [string, 'null']
+          format: date-time
+        scopes:
+          $ref: '#/components/schemas/PartnerScopes'
+
+    CreatePartnerTenantRequest:
+      type: object
+      required: [name]
+      description: Quotas left out are those of the Enterprise plan. All of them are taken from the
+        wholesale pool.
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        quotas:
+          $ref: '#/components/schemas/TenantQuotas'
+        slug:
+          type: string
+          maxLength: 63
+          pattern: ^[a-z0-9][a-z0-9-]*$
+          description: Derived from `name` when omitted.
+
+    UpdatePartnerTenantRequest:
+      type: object
+      description: Fields and quotas left out keep their value.
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 120
+        quotas:
+          $ref: '#/components/schemas/TenantQuotas'
+
+    DetachPartnerTenantRequest:
+      type: object
+      properties:
+        owner_email:
+          type: string
+          format: email
+          maxLength: 254
+          description: Invited by email as the owner of the detached tenant.
+
+    DnsRecord:
+      type: object
+      required: [kind, record_type, host, value, status]
+      properties:
+        kind:
+          type: string
+          enum: [mx, spf, dkim, dkim_rsa, dmarc]
+        record_type:
+          type: string
+          enum: [MX, TXT, CNAME]
+        host:
+          type: string
+        priority:
+          type: [integer, "null"]
+        value:
+          type: string
+        status:
+          $ref: '#/components/schemas/DnsCheckState'
+
+    DiscoveryDnsRecord:
+      properties:
+        host:
+          type: string
+        kind:
+          enum:
+            - jmap_srv
+            - imaps_srv
+            - submissions_srv
+            - submission_srv
+            - caldavs_srv
+            - carddavs_srv
+          type: string
+        port:
+          enum:
+            - 443
+            - 993
+            - 465
+            - 587
+          type: integer
+        priority:
+          enum:
+            - 0
+          type: integer
+        record_type:
+          enum:
+            - SRV
+          type: string
+        target:
+          type: string
+        value:
+          description: Weight, port and target separated by spaces.
+          type: string
+        weight:
+          enum:
+            - 1
+          type: integer
+      required:
+        - kind
+        - record_type
+        - host
+        - priority
+        - weight
+        - port
+        - target
+        - value
+      title: DiscoveryDnsRecord
+      type: object
+
+    DomainHostnames:
+      type: object
+      required: [mail_host, jmap_host, autoconfig_host, dns_records]
+      properties:
+        mail_host: { type: [string, "null"], format: hostname }
+        jmap_host: { type: [string, "null"], format: hostname }
+        autoconfig_host: { type: [string, "null"], format: hostname }
+        dns_records:
+          type: array
+          items:
+            type: object
+            required: [service, record_type, host, value, status]
+            properties:
+              service: { type: string, enum: [mail_host, jmap_host, autoconfig_host] }
+              record_type: { type: string, enum: [CNAME] }
+              host: { type: string }
+              value: { type: string }
+              status:
+                type: string
+                enum: [pending, verified, failed, suspended]
+                description: >-
+                  Pending until the record is found and, for `mail_host`, its certificate issued.
+                  Suspended while the plan does not include custom hostnames.
+
+    SetDomainHostnamesRequest:
+      description: Each hostname is one label below the domain, such as `mail.example.com`.
+      type: object
+      properties:
+        mail_host:
+          type: [string, "null"]
+          maxLength: 253
+          description: IMAP, SMTP, calendar and contacts.
+        jmap_host: { type: [string, "null"], maxLength: 253 }
+        autoconfig_host:
+          type: [string, "null"]
+          maxLength: 253
+          description: Serves the settings mail clients discover. Clients look for `autoconfig.` below the domain.
+
+    Domain:
+      type: object
+      required: [id, tenant_id, name, purpose, status, outbound_ip_pool, mail_node_id, ownership, dns_records, discovery_dns_records, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          format: hostname
+        purpose:
+          $ref: '#/components/schemas/DomainPurpose'
+        status:
+          type: string
+          enum: [pending_dns, partial, failed, verified, degraded, suspended]
+          description: "`pending_dns`: no record found yet. `partial`: some records are right. `failed`: not verified within 72 hours; automatic checks have stopped. `degraded`: verified, but repeated checks found records missing or changed; mail is not paused."
+        outbound_ip_pool:
+          type: string
+          enum: [enterprise_clean, smb_standard, private_shared, agent_dedicated, agent_sandbox, custom]
+          description: Outbound routing pool. Custom mail servers manage their own routing.
+        mail_node_id:
+          type: [string, "null"]
+          format: uuid
+          description: The tenant's mail node the domain lives on; null on Managed Envelane Cloud.
+        ownership:
+          type: string
+          enum: [provisioned, adopted]
+          description: "`adopted` domains existed on the node before: deleting one only unlinks it from Envelane."
+        dkim_selector:
+          type: [string, "null"]
+        dkim_rsa_selector:
+          type: [string, "null"]
+          description: Selector of the RSA-2048 key, the only DKIM key of newly provisioned domains. On older and adopted domains it may sign next to an Ed25519 key (`dkim_selector`, RFC 8463). Null on domains provisioned before dual signing.
+        dns_records:
+          type: array
+          items:
+            $ref: '#/components/schemas/DnsRecord'
+        discovery_dns_records:
+          description: Optional client auto-discovery records for human_primary domains. Domain verification ignores these records. Empty for agent domains.
+          items:
+            $ref: '#/components/schemas/DiscoveryDnsRecord'
+          type: array
+        verified_at:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    CreateDomainRequest:
+      type: object
+      required: [tenant_id, purpose]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        name:
+          type: [string, "null"]
+          format: hostname
+          description: Required for `human_primary` and `agent_custom`; auto-assigned for `agent_sandbox`.
+        purpose:
+          $ref: '#/components/schemas/DomainPurpose'
+        mail_node_id:
+          type: [string, "null"]
+          format: uuid
+          description: Create the domain on this mail node of the tenant instead of Managed Envelane Cloud. Not available for `agent_sandbox`.
+        dkim_algorithm:
+          type: string
+          enum: [rsa2048]
+          default: rsa2048
+
+    MailNode:
+      type: object
+      description: A custom mail server connected to the workspace. The administrator credentials and the webhook secret are write-only; no response of this resource contains them.
+      required: [id, tenant_id, name, kind, base_url, mx_host, imap_host, smtp_host, jmap_host, spf_policy, manage_outbound_pools, has_credentials, webhook_secret, webhook_secret_revealed_at, health_status, capabilities, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 100
+        kind:
+          type: string
+          enum: [custom]
+        base_url:
+          type: string
+          format: uri
+          description: HTTPS origin of the node's JMAP and management API. Fixed on creation.
+        mx_host:
+          type: string
+          format: hostname
+        imap_host:
+          type: string
+          format: hostname
+          description: "`mx_host` unless the node names its own IMAP host."
+        smtp_host:
+          type: string
+          format: hostname
+          description: "`mx_host` unless the node names its own SMTP submission host."
+        jmap_host:
+          type: string
+          format: hostname
+          description: "`mx_host` unless the node names its own JMAP host."
+        spf_policy:
+          type: string
+          description: The SPF mechanisms between `v=spf1` and `~all`.
+          example: ip4:203.0.113.7 include:_spf.example.org
+        manage_outbound_pools:
+          type: boolean
+          description: "Always `false`: Envelane never edits outbound routing on a custom mail server."
+        has_credentials:
+          type: boolean
+          description: Whether administrator credentials are stored. They are never returned.
+        webhook_secret:
+          type: string
+          enum: ["********"]
+          description: Always masked. `POST /v1/nodes/{node_id}/webhook` with `reveal_secret` shows it, once.
+        webhook_secret_revealed_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the current webhook secret was revealed. `null` while it can still be revealed; replacing the secret resets it.
+        health_status:
+          type: string
+          enum: [untested, healthy, degraded, unreachable]
+          description: Outcome of the last preflight (`POST /v1/nodes/{node_id}/test`).
+        capabilities:
+          type: object
+          additionalProperties:
+            type: boolean
+          description: What the last preflight could confirm on the node.
+        last_checked_at:
+          type: [string, "null"]
+          format: date-time
+        last_error:
+          type: [string, "null"]
+          description: A sanitized sentence from Envelane, never text the node sent.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CreateNodeRequest:
+      type: object
+      required: [name, base_url, mx_host, spf_policy, admin_username, admin_password]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Defaults to the tenant of the API key; required with the platform admin token.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        base_url:
+          type: string
+          format: uri
+          description: "`https://` origin of a public host, without path or credentials."
+        mx_host:
+          type: string
+        imap_host:
+          type: [string, "null"]
+        smtp_host:
+          type: [string, "null"]
+        jmap_host:
+          type: [string, "null"]
+        spf_policy:
+          type: string
+          description: "`ip4:`, `ip6:`, `a`, `mx` and `include:` mechanisms, separated by spaces."
+        admin_username:
+          type: string
+          minLength: 1
+          writeOnly: true
+        admin_password:
+          type: string
+          format: password
+          minLength: 1
+          writeOnly: true
+        webhook_secret:
+          type: string
+          format: password
+          minLength: 16
+          writeOnly: true
+          description: Generated when omitted.
+
+    UpdateNodeRequest:
+      type: object
+      description: "`base_url` cannot change. Changing `mx_host` or `spf_policy` puts every domain of the node back to `pending_dns`."
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        mx_host:
+          type: string
+        imap_host:
+          type: string
+        smtp_host:
+          type: string
+        jmap_host:
+          type: string
+        spf_policy:
+          type: string
+        admin_username:
+          type: string
+          minLength: 1
+          writeOnly: true
+        admin_password:
+          type: string
+          format: password
+          minLength: 1
+          writeOnly: true
+        webhook_secret:
+          type: string
+          format: password
+          minLength: 16
+          writeOnly: true
+
+    NodeDiscovery:
+      type: object
+      description: The domains and user accounts that exist on the node, read without changes.
+      required: [domains, accounts]
+      properties:
+        domains:
+          type: array
+          items:
+            type: object
+            required: [id, name, tracked, dkim]
+            properties:
+              id:
+                type: string
+                description: The domain's ID on the node.
+              name:
+                type: string
+              tracked:
+                type: boolean
+                description: Whether Envelane already has this domain.
+              dkim:
+                type: array
+                description: Active DKIM signatures. Private keys are never read.
+                items:
+                  type: object
+                  required: [selector, algorithm, public_key]
+                  properties:
+                    selector:
+                      type: string
+                    algorithm:
+                      type: string
+                      enum: [ed25519, rsa]
+                    public_key:
+                      type: string
+        accounts:
+          type: array
+          items:
+            type: object
+            required: [id, name, domain_id, tracked, storage_quota_bytes, aliases]
+            properties:
+              id:
+                type: string
+                description: The account's ID on the node.
+              name:
+                type: string
+                description: The local part.
+              domain_id:
+                type: string
+                description: The ID of its domain on the node.
+              email_address:
+                type: [string, "null"]
+              tracked:
+                type: boolean
+                description: Whether Envelane already has this account as an inbox.
+              storage_quota_bytes:
+                type: integer
+                minimum: 0
+              aliases:
+                type: array
+                items:
+                  type: string
+
+    AdoptNodeRequest:
+      type: object
+      description: Names a domain of the node to adopt, accounts to adopt as inboxes, or both. Accounts go to the domain adopted in the same request, or to `domain_id`.
+      properties:
+        remote_domain_id:
+          type: string
+          minLength: 1
+          description: ID of the domain on the node, as `discover` lists it.
+        purpose:
+          type: string
+          enum: [human_primary, agent_custom]
+          default: human_primary
+          description: Tier of the adopted domain.
+        domain_id:
+          type: string
+          format: uuid
+          description: An already adopted Envelane domain of this node to adopt accounts into.
+        remote_account_ids:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+            minLength: 1
+          description: IDs of user accounts on the node, as `discover` lists them.
+        inbox_type:
+          type: string
+          enum: [human, agent]
+          default: human
+
+    NodeAdoption:
+      type: object
+      required: [domain, inboxes]
+      properties:
+        domain:
+          description: The domain adopted by this request, if it named one.
+          oneOf:
+            - $ref: '#/components/schemas/Domain'
+            - type: "null"
+        inboxes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Inbox'
+
+    NodeWebhookRequest:
+      type: object
+      properties:
+        register:
+          type: boolean
+          default: false
+          description: Install or update the webhook on the node and reload its settings. Without it nothing on the node changes.
+        reveal_secret:
+          type: boolean
+          default: false
+          description: Return the signing secret in clear text instead of `********`.
+
+    NodeWebhook:
+      type: object
+      description: What to configure on the node so that it reports mail events to Envelane.
+      required: [registered, url, events, server_events, headers, secret, signature]
+      properties:
+        registered:
+          type: boolean
+          description: Whether this request installed the webhook on the node.
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            type: string
+        server_events:
+          type: array
+          items:
+            type: string
+          description: The same events under the mail server's event names, in the same order.
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        secret:
+          type: string
+          description: "`********` unless the request set `reveal_secret`."
+        signature:
+          type: string
+
+    SendPolicy:
+      type: object
+      required: [mode]
+      properties:
+        mode:
+          type: string
+          enum: [inbound_only, allowlist_only, rate_limited]
+          default: inbound_only
+        max_per_minute:
+          type: integer
+          minimum: 0
+          default: 5
+        max_recipients_per_day:
+          type: integer
+          minimum: 0
+          default: 50
+        allowed_recipient_domains:
+          type: array
+          items:
+            type: string
+        require_human_approval_new_domains:
+          type: boolean
+          default: false
+        auto_kill_switch_strikes:
+          type: integer
+          minimum: 1
+          default: 3
+
+    Inbox:
+      type: object
+      required: [id, tenant_id, domain_id, mail_node_id, ownership, email_address, inbox_type, status, quota_bytes, used_bytes, send_policy, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        domain_id:
+          type: string
+          format: uuid
+        mail_node_id:
+          type: [string, "null"]
+          format: uuid
+          description: The mail node of the inbox's domain; null on Managed Envelane Cloud.
+        ownership:
+          type: string
+          enum: [provisioned, adopted]
+          description: "`adopted` inboxes existed on the node before: deleting one only unlinks it from Envelane."
+        email_address:
+          type: string
+          format: email
+        inbox_type:
+          $ref: '#/components/schemas/InboxType'
+        status:
+          type: string
+          enum: [active, outbound_suspended, locked]
+        display_name:
+          type: [string, "null"]
+        local_part:
+          type: string
+          pattern: '^[a-z0-9._+-]{1,64}(?![\s\S])'
+        initial_password:
+          type: string
+          readOnly: true
+          description: Returned only on creation when a human password was generated.
+        aliases:
+          type: array
+          items:
+            type: string
+            format: email
+        quota_bytes:
+          type: integer
+          minimum: 0
+          description: Storage quota. An adopted inbox reports what its mail node has set, which may be below the 1 MiB minimum of inboxes Envelane creates, or `0`.
+        used_bytes:
+          type: [integer, "null"]
+          minimum: 0
+          description: Read live from the mail server; null when it did not answer and the usage is unknown.
+        protocols:
+          type: object
+          properties:
+            imap: { type: boolean }
+            smtp: { type: boolean }
+            jmap: { type: boolean }
+            mcp: { type: boolean }
+        send_policy:
+          $ref: '#/components/schemas/SendPolicy'
+        created_at:
+          type: string
+          format: date-time
+
+    CreateInboxRequest:
+      type: object
+      required: [tenant_id, domain_id, local_part, inbox_type]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        domain_id:
+          type: string
+          format: uuid
+        local_part:
+          type: string
+          pattern: '^[a-z0-9._+-]{1,64}(?![\s\S])'
+        inbox_type:
+          type: string
+          enum: [human, agent]
+        display_name:
+          type: string
+        password:
+          type: [string, "null"]
+          format: password
+          minLength: 12
+          writeOnly: true
+          description: Only for human inboxes. Omit to generate a one-time initial password.
+        aliases:
+          type: array
+          items:
+            type: string
+        quota_bytes:
+          type: integer
+          default: 536870912
+        send_policy:
+          $ref: '#/components/schemas/SendPolicy'
+
+    InboxVacation:
+      title: InboxVacation
+      type: object
+      additionalProperties: false
+      required: [active]
+      properties:
+        active:
+          type: boolean
+          description: Enable replies during the configured window.
+        starts_at:
+          type: [string, 'null']
+          format: date-time
+          description: Start immediately if omitted.
+        ends_at:
+          type: [string, 'null']
+          format: date-time
+          description: Keep replying until disabled if omitted.
+        subject:
+          type: string
+          maxLength: 150
+          description: Required when active.
+        body:
+          type: string
+          maxLength: 4000
+          description: Plain text. Required when active.
+        days:
+          type: integer
+          minimum: 1
+          maximum: 30
+          default: 7
+          description: Minimum days between replies to the same sender.
+
+    InboxPassword:
+      type: object
+      required: [password]
+      properties:
+        password:
+          type: string
+          readOnly: true
+          description: Returned only once.
+
+    AppPassword:
+      type: object
+      required: [id, label, created_at]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        created_at: { type: string, format: date-time }
+
+    AppPasswordList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AppPassword'
+
+    CreateAppPasswordRequest:
+      type: object
+      required: [label]
+      properties:
+        label:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Names the device or app, for example `Phone`.
+
+    CreatedAppPassword:
+      type: object
+      required: [id, label, created_at, secret]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        created_at: { type: string, format: date-time }
+        secret:
+          type: string
+          readOnly: true
+          description: Returned only once.
+
+    UpdateInboxRequest:
+      type: object
+      properties:
+        display_name:
+          type: string
+          maxLength: 128
+          description: An empty string removes the name.
+        aliases:
+          type: array
+          items:
+            type: string
+        quota_bytes:
+          type: integer
+        send_policy:
+          $ref: '#/components/schemas/SendPolicy'
+
+    SharedMailboxRole:
+      type: string
+      enum: [viewer, editor, sender]
+      description: |
+        `viewer` reads, `editor` also moves, flags and deletes messages, `sender` has full access
+        and sends as the shared address.
+
+    SharedMailboxMember:
+      type: object
+      required: [inbox_id, email_address, role]
+      properties:
+        inbox_id:
+          type: string
+          format: uuid
+        email_address:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/SharedMailboxRole'
+
+    SharedMailbox:
+      type: object
+      required: [id, tenant_id, domain_id, email_address, local_part, status, quota_bytes, used_bytes, send_policy, members, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Also the ID of the mailbox under `/v1/inboxes`.
+        tenant_id:
+          type: string
+          format: uuid
+        domain_id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+          nullable: true
+        local_part:
+          type: string
+        email_address:
+          type: string
+          format: email
+        status:
+          type: string
+          enum: [active, outbound_suspended, locked]
+        aliases:
+          type: array
+          items:
+            type: string
+            format: email
+        quota_bytes:
+          type: integer
+          minimum: 0
+        used_bytes:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: Null when the mail server did not answer.
+        send_policy:
+          $ref: '#/components/schemas/SendPolicy'
+        members:
+          type: array
+          items:
+            $ref: '#/components/schemas/SharedMailboxMember'
+        created_at:
+          type: string
+          format: date-time
+
+    SharedMailboxList:
+      type: object
+      required: [data, pagination]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/SharedMailbox'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+
+    CreateSharedMailboxRequest:
+      type: object
+      required: [domain_id, local_part]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Defaults to the tenant of the API key; required with the platform admin token.
+        domain_id:
+          type: string
+          format: uuid
+          description: A `human_primary` domain on Managed Envelane Cloud.
+        local_part:
+          type: string
+          pattern: '^[a-z0-9._+-]{1,64}(?![\s\S])'
+        display_name:
+          type: string
+        aliases:
+          type: array
+          items:
+            type: string
+          description: Additional local parts on the same domain.
+        quota_bytes:
+          type: integer
+          minimum: 0
+          default: 536870912
+        send_policy:
+          $ref: '#/components/schemas/SendPolicy'
+        members:
+          type: array
+          maxItems: 10
+          items:
+            type: object
+            required: [inbox_id, role]
+            properties:
+              inbox_id:
+                type: string
+                format: uuid
+                description: A human mailbox of the same tenant. Agent inboxes are refused.
+              role:
+                $ref: '#/components/schemas/SharedMailboxRole'
+
+    SetSharedMailboxMemberRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/SharedMailboxRole'
+
+    MessageSummary:
+      type: object
+      required: [id, thread_id, from, to, subject, snippet, received_at, is_unread]
+      properties:
+        id: { type: string }
+        thread_id: { type: string }
+        from: { type: string, format: email }
+        to:
+          type: array
+          items: { type: string, format: email }
+        subject: { type: string }
+        snippet: { type: string }
+        received_at: { type: string, format: date-time }
+        is_unread: { type: boolean }
+        has_attachments: { type: boolean }
+
+    Message:
+      allOf:
+        - $ref: '#/components/schemas/MessageSummary'
+        - type: object
+          required: [message_id_header]
+          properties:
+            message_id_header: { type: string }
+            in_reply_to: { type: [string, "null"] }
+            body_text: { type: [string, "null"] }
+            body_markdown: { type: [string, "null"] }
+            body_html: { type: [string, "null"] }
+            attachments:
+              type: array
+              items:
+                type: object
+                required: [id, filename, content_type, size_bytes]
+                properties:
+                  id: { type: string }
+                  filename: { type: string }
+                  content_type: { type: string }
+                  size_bytes: { type: integer }
+
+    UpdateMessageRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        is_unread:
+          type: boolean
+          description: Set false to mark read or true to mark unread.
+        folder:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Move to inbox, archive, trash or a mailbox ID in this inbox.
+
+    OutboundAttachment:
+      type: object
+      additionalProperties: false
+      required: [filename, content_type, data_base64]
+      properties:
+        filename:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._ -]*$'
+        content_type:
+          type: string
+          enum: [application/octet-stream, application/pdf, text/plain, image/png, image/jpeg]
+        data_base64:
+          type: string
+          minLength: 1
+          maxLength: 1398104
+          description: Standard padded Base64 without whitespace.
+
+    SendMessageRequest:
+      type: object
+      required: [to, subject]
+      properties:
+        to:
+          type: array
+          minItems: 1
+          items: { type: string, format: email }
+        cc:
+          type: array
+          items: { type: string, format: email }
+        subject:
+          type: string
+          maxLength: 998
+        body_text:
+          type: [string, "null"]
+        body_markdown:
+          type: [string, "null"]
+        body_html:
+          type: [string, "null"]
+        attachments:
+          type: array
+          maxItems: 8
+          description: Up to 8 files, 1 MiB each, 2 MiB total after decoding. Use filename, content_type (application/octet-stream, application/pdf, text/plain, image/png, image/jpeg) and data_base64. Messages requiring workspace approval cannot include files.
+          items:
+            $ref: '#/components/schemas/OutboundAttachment'
+
+    ReplyMessageRequest:
+      type: object
+      properties:
+        body_text: { type: [string, "null"] }
+        body_markdown: { type: [string, "null"] }
+        reply_all:
+          type: boolean
+          default: false
+        attachments:
+          type: array
+          maxItems: 8
+          description: Up to 8 files, 1 MiB each, 2 MiB total after decoding. Use filename, content_type (application/octet-stream, application/pdf, text/plain, image/png, image/jpeg) and data_base64. Messages requiring workspace approval cannot include files.
+          items:
+            $ref: '#/components/schemas/OutboundAttachment'
+
+    SendMessageResponse:
+      type: object
+      required: [submission_id, status]
+      properties:
+        submission_id: { type: string }
+        status:
+          type: string
+          enum: [queued, pending_human_approval, held]
+        thread_id: { type: [string, "null"] }
+
+    ApprovalStatus:
+      type: string
+      enum: [pending, delivering, held, approved, rejected]
+
+    ApprovalMessage:
+      type: object
+      description: The held message. A held reply has no subject of its own.
+      required: [to, cc]
+      properties:
+        to:
+          type: array
+          items: { type: string, format: email }
+        cc:
+          type: array
+          items: { type: string, format: email }
+        subject: { type: [string, "null"] }
+        body_text: { type: [string, "null"] }
+        body_html: { type: [string, "null"] }
+
+    ApprovalRequest:
+      type: object
+      description: An outbound message held until a human approves or rejects it.
+      required: [id, tenant_id, inbox_id, submission_id, status, message, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        inbox_id: { type: string, format: uuid }
+        submission_id:
+          type: string
+          description: The `submission_id` returned by the held send or reply.
+        status: { $ref: '#/components/schemas/ApprovalStatus' }
+        message: { $ref: '#/components/schemas/ApprovalMessage' }
+        message_id:
+          type: [string, "null"]
+          description: The message a held reply answers.
+        thread_id: { type: [string, "null"] }
+        decided_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+
+    ApprovalRequestList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/ApprovalRequest' }
+
+    AgentEvent:
+      type: object
+      required: [event_id, type, tenant_id, inbox_id, occurred_at, data]
+      properties:
+        event_id: { type: string, format: uuid }
+        type:
+          type: string
+          enum:
+            - message.received
+            - message.delivered
+            - message.bounced
+            - message.abuse_report
+            - guardrail.rate_limited
+            - guardrail.suspended
+        tenant_id: { type: string, format: uuid }
+        inbox_id: { type: string, format: uuid }
+        occurred_at: { type: string, format: date-time }
+        data:
+          type: object
+          additionalProperties: true
+
+    WebhookSubscription:
+      type: object
+      required: [id, tenant_id, url, events, enabled, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        tenant_id: { type: string, format: uuid }
+        inbox_id:
+          type: [string, "null"]
+          format: uuid
+          description: Optional filter restricting delivery to one inbox; null subscribes tenant-wide.
+        url: { type: string, format: uri }
+        events:
+          type: array
+          items:
+            type: string
+            enum:
+              - message.received
+              - message.delivered
+              - message.bounced
+              - message.abuse_report
+              - guardrail.rate_limited
+              - guardrail.suspended
+        signing_secret:
+          type: string
+          description: The HMAC secret. Present only in the response that creates or rotates the secret.
+        signing_secret_preview:
+          type: string
+          example: whsec_...8f2a
+        previous_secret_expires_at:
+          type: [string, "null"]
+          format: date-time
+          description: When the previous signing secret stops being dual-signed after a rotation with overlap; null when no overlap window is active.
+        enabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+
+    CreateWebhookRequest:
+      type: object
+      required: [tenant_id, url, events]
+      properties:
+        tenant_id: { type: string, format: uuid }
+        inbox_id: { type: [string, "null"], format: uuid }
+        url: { type: string, format: uri }
+        events:
+          type: array
+          minItems: 1
+          items:
+            type: string
+
+    UpdateWebhookRequest:
+      type: object
+      properties:
+        url: { type: string, format: uri }
+        events:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+              - message.received
+              - message.delivered
+              - message.bounced
+              - message.abuse_report
+              - guardrail.rate_limited
+              - guardrail.suspended
+        enabled: { type: boolean }
+        inbox_id:
+          type: [string, "null"]
+          format: uuid
+          description: Set to an inbox UUID to filter deliveries, or null for all inboxes.
+
+    RotateWebhookSecretRequest:
+      type: object
+      properties:
+        overlap_seconds:
+          type: integer
+          minimum: 0
+          maximum: 604800
+          default: 0
+          description: Seconds to keep dual-signing deliveries with the previous secret (0 for immediate cutover; max 604800 / 7 days).
+
+    WebhookDeliveryAttempt:
+      type: object
+      required: [attempt, attempted_at, status]
+      properties:
+        attempt: { type: integer, minimum: 1, example: 1 }
+        attempted_at: { type: string, format: date-time }
+        status:
+          type: string
+          enum: [succeeded, failed, discarded]
+        http_status: { type: [integer, "null"], example: 503 }
+        error_category: { type: [string, "null"], example: http_5xx }
+        latency_ms: { type: [integer, "null"], minimum: 0, example: 42 }
+
+    WebhookDelivery:
+      type: object
+      required: [id, subscription_id, delivery_id, event_type, status, attempt_count, attempts, is_test, replayed_count, attempted_at]
+      properties:
+        id: { type: string, format: uuid }
+        subscription_id: { type: string, format: uuid }
+        delivery_id:
+          type: string
+          format: uuid
+          description: Stable identifier sent in the X-Envelane-Delivery-Id header and used as the {delivery_id} path parameter for replay.
+        event_type: { type: string, example: message.received }
+        status:
+          type: string
+          enum: [pending, succeeded, failed, discarded]
+        http_status: { type: [integer, "null"], example: 200 }
+        error_category:
+          type: [string, "null"]
+          example: http_5xx
+          description: Safe bounded error category when delivery did not return HTTP 2xx.
+        latency_ms: { type: [integer, "null"], minimum: 0, example: 42 }
+        attempt_count: { type: integer, minimum: 0, example: 1 }
+        attempts:
+          type: array
+          description: Chronological bounded per-attempt history for this delivery.
+          items:
+            $ref: '#/components/schemas/WebhookDeliveryAttempt'
+        is_test: { type: boolean }
+        replayed_count: { type: integer, minimum: 0, example: 0 }
+        attempted_at: { type: string, format: date-time }
+        replay_requested_at: { type: [string, "null"], format: date-time }
+
+    WebhookDeliveryList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookDelivery'
+
+    McpJsonRpcRequest:
+      type: object
+      required: [jsonrpc, id, method]
+      properties:
+        jsonrpc:
+          type: string
+          const: "2.0"
+        id:
+          type: [string, integer]
+        method:
+          type: string
+          enum: [initialize, tools/list, tools/call, notifications/initialized]
+        params:
+          type: object
+          additionalProperties: true
+
+    McpJsonRpcResponse:
+      type: object
+      required: [jsonrpc, id]
+      properties:
+        jsonrpc:
+          type: string
+          const: "2.0"
+        id:
+          type: [string, integer, "null"]
+        result:
+          type: object
+          additionalProperties: true
+        error:
+          type: object
+          properties:
+            code: { type: integer }
+            message: { type: string }
+            data: { type: [object, string, "null"] }
+
+    AsyncOperation:
+      type: object
+      required: [operation_id, status]
+      properties:
+        operation_id: { type: string }
+        status:
+          type: string
+          enum: [queued, running, completed, failed]
+
+    Pagination:
+      type: object
+      required: [has_more]
+      properties:
+        next_cursor: { type: [string, "null"] }
+        has_more: { type: boolean }
+
+    ProblemDetails:
+      type: object
+      description: RFC 9457 Problem Details for HTTP APIs
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://api.envelane.dev/errors/guardrail-blocked
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        errors:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string

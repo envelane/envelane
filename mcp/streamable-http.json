@@ -1,0 +1,7 @@
+{
+  "type": "streamable-http",
+  "url": "https://api.envelane.dev/v1/mcp",
+  "headers": {
+    "Authorization": "Bearer ${ENVELANE_API_KEY}"
+  }
+}

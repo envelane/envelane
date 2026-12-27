@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "envelane": {
+      "url": "https://api.envelane.dev/v1/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:ENVELANE_API_KEY}"
+      }
+    }
+  }
+}
