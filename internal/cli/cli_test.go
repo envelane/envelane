@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -486,7 +487,8 @@ func TestUsageErrors(t *testing.T) {
 	wantEqual(t, got.stderr, "envelane: wrong number of arguments\nUsage: envelane domains verify <domain-id>\n")
 
 	for _, args := range [][]string{{}, {"help"}, {"--help"}} {
-		if out := ok(t, args...); !strings.HasPrefix(out, "Usage: envelane ") || !strings.Contains(out, "\n  events tail ") {
+		if out := ok(t, args...); !strings.HasPrefix(out, "Usage: envelane ") || !strings.Contains(out, "\n  events tail ") ||
+			!strings.Contains(out, "envelane auth login") || !strings.Contains(out, "--version, -v") {
 			t.Errorf("%v printed %q", args, out)
 		}
 	}
@@ -840,11 +842,37 @@ func TestEventsTail(t *testing.T) {
 func TestVersion(t *testing.T) {
 	t.Setenv("ENVELANE_API_KEY", "")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	for _, name := range []string{"version", "--version"} {
-		wantEqual(t, ok(t, name), "envelane dev (commit dev, date dev)\n")
+	oldVersion, oldCommit, oldDate := version, commit, date
+	defer func() { version, commit, date = oldVersion, oldCommit, oldDate }()
+	version, commit, date = "v0.2.2", "abc1234", "2026-12-28T00:00:00Z"
+	for _, name := range []string{"version", "--version", "-v"} {
+		wantEqual(t, ok(t, name), "envelane v0.2.2 (commit abc1234, date 2026-12-28T00:00:00Z)\n")
 		for _, args := range [][]string{{name, "--json"}, {"--json", name}} {
-			wantBody(t, ok(t, args...), `{"version":"dev","commit":"dev","date":"dev"}`)
+			wantBody(t, ok(t, args...), `{"version":"v0.2.2","commit":"abc1234","date":"2026-12-28T00:00:00Z"}`)
 		}
 		wantEqual(t, run(name, "extra").code, ExitUsage)
+	}
+}
+
+func TestVersionFromBuildInfo(t *testing.T) {
+	revision := debug.BuildSetting{Key: "vcs.revision", Value: "1234567890abcdef"}
+	stamp := debug.BuildSetting{Key: "vcs.time", Value: "2026-12-28T00:00:00Z"}
+	for _, tc := range []struct {
+		build *debug.BuildInfo
+		want  string
+	}{
+		{nil, "envelane dev"},
+		{&debug.BuildInfo{Main: debug.Module{Version: "(devel)"}}, "envelane dev"},
+		{&debug.BuildInfo{Main: debug.Module{Version: "v0.2.2"}}, "envelane v0.2.2"},
+		{&debug.BuildInfo{Settings: []debug.BuildSetting{revision}}, "envelane dev (commit 1234567890abcdef)"},
+		{&debug.BuildInfo{Settings: []debug.BuildSetting{stamp}}, "envelane dev (date 2026-12-28T00:00:00Z)"},
+		{&debug.BuildInfo{Settings: []debug.BuildSetting{revision, stamp}}, "envelane dev (commit 1234567890abcdef, date 2026-12-28T00:00:00Z)"},
+	} {
+		var out bytes.Buffer
+		e := env{io: IO{Out: &out}}
+		if err := e.printVersion(tc.build); err != nil {
+			t.Fatal(err)
+		}
+		wantEqual(t, out.String(), tc.want+"\n")
 	}
 }

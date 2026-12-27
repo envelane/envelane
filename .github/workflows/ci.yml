@@ -11,15 +11,20 @@ jobs:
       - name: Check public files for private identifiers and compliance claims
         shell: bash
         run: |
-          pattern='[s]talwart|[m]ailhelm|[h]etzner|[h]cloud|[z]enhive|[n]bg1|[f]sn1|[h]el1|mh-[m]ail|mh-[a]pp|[m]anagesieve|\b[b]yo\b|[s]oc 2|[i]so 27001|[h]ipaa|[e]aas\.|:[e]aas|\bx:(Domain|DkimSignature|Account|WebHook|Tenant)\b|\b([O]ban|[E]TS)\b|[D]nsVerificationWorker|[L]ocal Elixir|127\.0\.0\.1:4040'
-          if git grep -ilE "$pattern" -- .; then
+          pattern='[s]talwart|[m]ailhelm|[h]etzner|[h]cloud|[z]enhive|[n]bg1|[f]sn1|[h]el1|mh-[m]ail|mh-[a]pp|[m]anagesieve|\b[b]yo\b|[s]oc 2|[i]so 27001|[h]ipaa|\b[e]aas\b|[e]aasweb|\b([O]ban|[E]TS)\b|[D]nsVerificationWorker|[L]ocal Elixir|127\.0\.0\.1:4040'
+          if git grep -ilE "$pattern" -- . ':(exclude).github/workflows/ci.yml'; then
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+          if git grep -lE '\bx:[A-Z]' -- . ':(exclude).github/workflows/ci.yml'; then
             exit 1
           else
             test "$?" -eq 1
           fi
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: 'stable'
           cache: false
       - uses: actions/setup-node@v4
         with:
@@ -33,3 +38,33 @@ jobs:
             bash -n "$script"
           done
       - run: bash examples/agent-quickstart/quickstart.test.sh
+      - name: Test installer offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d)
+          trap 'rm -rf "$fixture"' EXIT
+          export ENVELANE_RELEASE_BASE_URL="file://$fixture"
+          export ENVELANE_INSTALL_DIR="$fixture/bin"
+          asset="envelane-$(go env GOOS)-$(go env GOARCH)"
+          printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] && echo "envelane v1.2.3"' > "$fixture/$asset"
+          (cd "$fixture" && sha256sum "$asset" > SHA256SUMS)
+
+          output=$(sh < install.sh)
+          target="$ENVELANE_INSTALL_DIR/envelane"
+          grep -Fx "Installed $target" <<< "$output"
+          grep -Fx 'envelane v1.2.3' <<< "$output"
+          grep -F "export PATH=\"$ENVELANE_INSTALL_DIR:\$PATH\"" <<< "$output"
+          test "$("$target" --version)" = 'envelane v1.2.3'
+          test "$(stat -c %a "$target")" = 755
+
+          output=$(PATH="$ENVELANE_INSTALL_DIR:$PATH" sh install.sh)
+          [[ "$output" != *"export PATH="* ]]
+
+          cp "$target" "$fixture/original"
+          echo '# tampered' >> "$fixture/$asset"
+          if sh install.sh; then exit 1; fi
+          cmp "$fixture/original" "$target"
+          (cd "$fixture" && sha256sum "$asset" > SHA256SUMS && sed -i 's/$/.other/' SHA256SUMS)
+          if sh install.sh; then exit 1; fi
+          cmp "$fixture/original" "$target"

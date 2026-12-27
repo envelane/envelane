@@ -29,11 +29,22 @@ Start with `envelane_list_messages` and an inbox ID. The [MCP server](https://en
 
 ## Install the CLI
 
-Download a [release](https://github.com/envelane/envelane/releases) for Linux (amd64 or arm64) or macOS (arm64). Verify it against `SHA256SUMS` and put the executable on your `PATH` as `envelane`. To build from source with Go 1.27+ and the standard library, run
+**Prebuilt binary (macOS & Linux, no Go required)**
 
 ```sh
-go install github.com/envelane/envelane/cmd/envelane@latest
+curl -fsSL https://raw.githubusercontent.com/envelane/envelane/main/install.sh | sh
 ```
+
+The installer verifies the [release](https://github.com/envelane/envelane/releases) against `SHA256SUMS` and installs `~/.local/bin/envelane`. Set `ENVELANE_INSTALL_DIR` to choose another directory. Run the printed `export PATH` command if prompted.
+
+**From source with Go 1.24+**
+
+```sh
+GOBIN="$HOME/.local/bin" go install github.com/envelane/envelane/cmd/envelane@latest
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Run `envelane --version` to check the installation. To keep the PATH change in new terminals, add the export line to your shell profile.
 
 With `ENVELANE_API_KEY` set, run `envelane auth status` to verify access. See the [CLI command reference](docs/cli.md) for authentication, JSON output and live events.
 

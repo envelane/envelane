@@ -22,7 +22,7 @@ pkg=$(go list -f '{{.ImportPath}}' ./internal/cli)
 flags="-X $pkg.version=$version -X $pkg.commit=$commit -X $pkg.date=$date"
 
 binaries=()
-for target in linux/arm64 linux/amd64 darwin/arm64; do
+for target in linux/arm64 linux/amd64 darwin/arm64 darwin/amd64; do
   name="envelane-${target/\//-}"
   CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} \
     go build -trimpath -buildvcs=false -ldflags "$flags" -o "$out/$name" ./cmd/envelane

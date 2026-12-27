@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"sort"
 	"strings"
 
@@ -115,10 +116,34 @@ var (
 	date    = "dev"
 )
 
-func (e *env) printVersion() error {
-	info := map[string]string{"version": version, "commit": commit, "date": date}
+func (e *env) printVersion(build *debug.BuildInfo) error {
+	v, revision, timestamp := version, commit, date
+	if v == "dev" && build != nil {
+		if build.Main.Version != "" && build.Main.Version != "(devel)" {
+			v = build.Main.Version
+		}
+		for _, setting := range build.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				revision = setting.Value
+			case "vcs.time":
+				timestamp = setting.Value
+			}
+		}
+	}
+	info := map[string]string{"version": v, "commit": revision, "date": timestamp}
 	return e.outputValue(info, func(w io.Writer) error {
-		_, err := fmt.Fprintf(w, "envelane %s (commit %s, date %s)\n", version, commit, date)
+		var details []string
+		if revision != "" && revision != "dev" {
+			details = append(details, "commit "+revision)
+		}
+		if timestamp != "" && timestamp != "dev" {
+			details = append(details, "date "+timestamp)
+		}
+		if len(details) > 0 {
+			v += " (" + strings.Join(details, ", ") + ")"
+		}
+		_, err := fmt.Fprintln(w, "envelane", v)
 		return err
 	})
 }
@@ -131,6 +156,7 @@ func Run(ctx context.Context, args []string, streams IO) int {
 	// with the command's own flags, anywhere after the verb.
 	root := e.flagSet("envelane")
 	showVersion := root.Bool("version", false, "")
+	root.BoolVar(showVersion, "v", false, "")
 	words, rest, err := e.take(root, args, 2)
 	if errors.Is(err, flag.ErrHelp) {
 		usage(streams.Out)
@@ -148,7 +174,8 @@ func Run(ctx context.Context, args []string, streams IO) int {
 		if len(words) > 1 || (*showVersion && len(words) != 0) || len(rest) > 1 {
 			return e.fail(usagef("Usage: envelane version [--json]"))
 		}
-		return e.fail(e.printVersion())
+		build, _ := debug.ReadBuildInfo()
+		return e.fail(e.printVersion(build))
 	}
 	if len(words) == 0 || words[0] == "help" {
 		usage(streams.Out)
@@ -334,7 +361,9 @@ func (e *env) fail(err error) int {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, "Usage: envelane [--api-key <key>] [--api-url <url>] [--tenant <tenant-id>] [--json] <command>\n\nCommands:\n  version (alias --version)\n")
+	fmt.Fprint(w, "Usage: envelane [--api-key <key>] [--api-url <url>] [--tenant <tenant-id>] [--json] <command>\n\n"+
+		"Get started with `envelane auth login`, then check your key with `envelane auth status`.\n"+
+		"Run `envelane <command> --help` for command details.\n\nCommands:\n  version (aliases --version, -v)\n")
 	for _, cmd := range commands {
 		fmt.Fprintf(w, "  %s\n", cmd.line())
 	}

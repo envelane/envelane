@@ -4,16 +4,22 @@ A thin client for the Envelane `/v1` REST API. Go standard library only.
 
 ## Installation
 
-Download `envelane-linux-amd64`, `envelane-linux-arm64` or `envelane-darwin-arm64`
-and `SHA256SUMS` from [GitHub Releases](https://github.com/envelane/envelane/releases).
-Compare the file's SHA-256 hash with its entry in `SHA256SUMS`, make the binary
-executable and place it on your `PATH` as `envelane`.
-
-With Go 1.27+ you can install from source with zero external dependencies.
+**Prebuilt binary (macOS & Linux, no Go required)**
 
 ```sh
-go install github.com/envelane/envelane/cmd/envelane@latest
+curl -fsSL https://raw.githubusercontent.com/envelane/envelane/main/install.sh | sh
 ```
+
+The installer verifies the [release](https://github.com/envelane/envelane/releases) against `SHA256SUMS` and installs `~/.local/bin/envelane`. Set `ENVELANE_INSTALL_DIR` to choose another directory. Run the printed `export PATH` command if prompted.
+
+**From source with Go 1.24+**
+
+```sh
+GOBIN="$HOME/.local/bin" go install github.com/envelane/envelane/cmd/envelane@latest
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Run `envelane --version` to check the installation. To keep the PATH change in new terminals, add the export line to your shell profile.
 
 ## Build and test
 
@@ -26,12 +32,12 @@ go vet ./... && go test -race ./...
 
 ## Version and release builds
 
-`envelane version` and `envelane --version` work without credentials. Add
-`--json` to print `version`, `commit` and `date`. All three default to `dev`
-in a plain Go build.
+`envelane version`, `envelane --version` and `envelane -v` work without credentials.
+Add `--json` to print `version`, `commit` and `date`. Builds without release flags
+use the module version and Git metadata embedded by Go when available.
 
-From the CLI root, build Linux arm64, Linux amd64 and macOS arm64
-binaries with CGO disabled and check their SHA-256 hashes.
+From the CLI root, build `linux-arm64`, `linux-amd64`, `darwin-arm64` and
+`darwin-amd64` binaries with CGO disabled and check their SHA-256 hashes.
 
 ```sh
 VERSION=v0.2.1 ./scripts/build-release.sh
