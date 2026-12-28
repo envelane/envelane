@@ -533,8 +533,8 @@ func TestAuth(t *testing.T) {
 	}
 
 	// A key the API does not know is not saved.
-	got = runWith(context.Background(), "bad-key\n", "auth", "login")
-	wantEqual(t, got, result{ExitAuth, "", "API key: envelane: 401 Unauthorized\n"})
+	got = runWith(context.Background(), "bad-key\n", "auth", "login", "--with-token")
+	wantEqual(t, got, result{ExitAuth, "", "envelane: 401 Unauthorized\n"})
 	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
 		t.Fatalf("a rejected key was saved: %v", err)
 	}
@@ -542,8 +542,8 @@ func TestAuth(t *testing.T) {
 	// A key that only lacks the scope of the probe is a good key. It is saved
 	// with the API URL that accepted it, here the one from ENVELANE_API_URL.
 	f.reset()
-	got = runWith(context.Background(), "  envl_live_key \n", "auth", "login")
-	wantEqual(t, got, result{ExitOK, "Logged in to " + f.server.URL + "; key saved to " + configPath + "\n", "API key: "})
+	got = runWith(context.Background(), "  envl_live_key \n", "auth", "login", "--with-token")
+	wantEqual(t, got, result{ExitOK, "Logged in to " + f.server.URL + "; key saved to " + configPath + "\n", ""})
 	wantEqual(t, f.only().Auth, "Bearer envl_live_key")
 
 	info, err := os.Stat(configPath)

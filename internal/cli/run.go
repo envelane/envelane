@@ -52,7 +52,7 @@ type command struct {
 func (c command) line() string { return strings.TrimSpace(c.name + " " + c.usage) }
 
 var commands = []command{
-	{"auth login", "", authLogin},
+	{"auth login", "[--no-browser] [--name <device-label>] [--with-token]", authLogin},
 	{"auth status", "", authStatus},
 	{"auth logout", "", authLogout},
 	{"domains list", "", domainsList},

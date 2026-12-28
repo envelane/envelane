@@ -1,14 +1,12 @@
 package cli
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 
 	"github.com/envelane/envelane/internal/api"
@@ -41,45 +39,6 @@ func probe(e *env, settings config.Settings, tenant string) error {
 func forbidden(err error) bool {
 	var p *api.Problem
 	return errors.As(err, &p) && p.Status == http.StatusForbidden && p.Document
-}
-
-// authLogin stores the API key from --api-key, ENVELANE_API_KEY or a line on
-// stdin, after the API accepted it, together with the API URL that accepted
-// it: later commands send the key to that host and no other.
-func authLogin(e *env) error {
-	if _, err := e.parse(0, 0); err != nil {
-		return err
-	}
-	key := e.apiKey
-	if key == "" {
-		key = os.Getenv("ENVELANE_API_KEY")
-	}
-	if key == "" {
-		fmt.Fprint(e.io.Err, "API key: ")
-		line, err := bufio.NewReader(e.io.In).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-		key = strings.TrimSpace(line)
-	}
-	if key == "" {
-		return usagef("no API key given")
-	}
-	settings, err := config.Resolve(key, e.apiURL)
-	if err != nil {
-		return err
-	}
-	if err := verify(e, settings); err != nil {
-		return err
-	}
-	if err := config.Save(config.File{APIKey: key, APIURL: settings.APIURL}); err != nil {
-		return err
-	}
-	path, _ := config.Path()
-	return e.outputValue(map[string]string{"config": path, "api_url": settings.APIURL}, func(w io.Writer) error {
-		_, err := fmt.Fprintf(w, "Logged in to %s; key saved to %s\n", settings.APIURL, path)
-		return err
-	})
 }
 
 func authStatus(e *env) error {

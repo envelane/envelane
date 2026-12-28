@@ -38,6 +38,8 @@ security:
   - bearerApiKey: []
   - oauth2: []
 tags:
+  - name: CLI
+    description: Browser authorization for the command-line client
   - name: Tenants
     description: Multi-tenant accounts, plan tiers, outbound IP pool assignment, and usage metering
   - name: Partner
@@ -90,6 +92,93 @@ x-mcp-server:
       description: Reply to an existing email thread preserving RFC 5322 Message-ID / In-Reply-To / References headers.
 
 paths:
+  /v1/cli/device:
+    post:
+      callbacks: {}
+      description: Open verification_uri_complete and compare the user code before approving workspace access. Keep
+        device_code on the requesting device.
+      operationId: startCliDevice
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CliDeviceRequest'
+        description: Optional device label
+        required: false
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CliDevice'
+          description: Login started
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+          description: Invalid device label
+        '429':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+          description: Wait for Retry-After seconds
+      security: []
+      summary: Start a CLI login
+      tags:
+      - CLI
+  /v1/cli/device/token:
+    post:
+      callbacks: {}
+      description: Wait at least interval seconds between polls. Stop after approval, denial or expiry. A consumed
+        device code cannot be used again.
+      operationId: pollCliDevice
+      parameters: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CliTokenRequest'
+        description: Secret device code
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CliAuthorizationApproved'
+          description: Approved
+        '202':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CliAuthorizationPending'
+          description: Waiting for approval
+        '400':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+          description: Invalid or consumed code (invalid-grant) or expired login (expired-token)
+        '403':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+          description: Login denied (access-denied)
+        '429':
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+          description: Wait for Retry-After seconds
+      security: []
+      summary: Poll for a one-time workspace API key
+      tags:
+      - CLI
+
   /v1/tenants:
     get:
       operationId: listTenants
@@ -2390,6 +2479,101 @@ components:
             $ref: '#/components/schemas/ProblemDetails'
 
   schemas:
+    CliDevice:
+      properties:
+        device_code:
+          description: Secret for polling. Never display or share it.
+          pattern: ^[A-Za-z0-9_-]{43}$
+          type: string
+        expires_in:
+          description: Lifetime in seconds.
+          enum:
+          - 600
+          type: integer
+        interval:
+          description: Seconds to wait before polling.
+          enum:
+          - 5
+          type: integer
+        user_code:
+          description: Code to compare in the browser.
+          pattern: ^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$
+          type: string
+        verification_uri:
+          format: uri
+          type: string
+        verification_uri_complete:
+          format: uri
+          type: string
+      required:
+      - device_code
+      - user_code
+      - verification_uri
+      - verification_uri_complete
+      - expires_in
+      - interval
+      title: CliDevice
+      type: object
+    CliDeviceRequest:
+      additionalProperties: false
+      properties:
+        client_name:
+          description: Printable device label shown during approval.
+          maxLength: 64
+          type: string
+      title: CliDeviceRequest
+      type: object
+    CliAuthorizationApproved:
+      properties:
+        api_key:
+          description: Workspace API key returned only once.
+          type: string
+        key_prefix:
+          type: string
+        status:
+          enum:
+          - approved
+          type: string
+        tenant_id:
+          format: uuid
+          type: string
+        tenant_name:
+          type: string
+      required:
+      - status
+      - api_key
+      - key_prefix
+      - tenant_id
+      - tenant_name
+      title: CliAuthorizationApproved
+      type: object
+    CliAuthorizationPending:
+      properties:
+        interval:
+          description: Seconds to wait before polling again.
+          enum:
+          - 5
+          type: integer
+        status:
+          enum:
+          - authorization_pending
+          type: string
+      required:
+      - status
+      - interval
+      title: CliAuthorizationPending
+      type: object
+    CliTokenRequest:
+      additionalProperties: false
+      properties:
+        device_code:
+          pattern: ^[A-Za-z0-9_-]{43}$
+          type: string
+      required:
+      - device_code
+      title: CliTokenRequest
+      type: object
+
     PlanTier:
       type: string
       enum: [private, smb, enterprise]

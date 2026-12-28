@@ -46,7 +46,9 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Run `envelane --version` to check the installation. To keep the PATH change in new terminals, add the export line to your shell profile.
 
-With `ENVELANE_API_KEY` set, run `envelane auth status` to verify access. See the [CLI command reference](docs/cli.md) for authentication, JSON output and live events.
+Run `envelane auth login` and compare the code in your terminal with the one in your browser. Choose a workspace and click **Authorize CLI** as an owner or admin. Use `--no-browser` to open the link on another device.
+
+For an existing key, run `envelane auth login --with-token` for a hidden prompt or pipe in one line. In CI, set `ENVELANE_API_KEY` and run `envelane auth status` to verify access. See the [CLI command reference](docs/cli.md) for authentication, JSON output and live events.
 
 ## Build an integration
 

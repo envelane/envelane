@@ -32,6 +32,13 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build ./...
+      - name: Cross-build the CLI
+        shell: bash
+        run: |
+          for target in windows/amd64 freebsd/amd64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            echo "Building $target"
+            CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} go build -o /dev/null ./cmd/envelane
+          done
       - run: node --test examples/webhook-verify-node/verify.test.mjs
       - run: |
           for script in scripts/*.sh examples/agent-quickstart/*.sh; do

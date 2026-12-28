@@ -12,13 +12,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const requestTimeout = 30 * time.Second
 
-// Client calls the API at BaseURL with a bearer API key. Tenant, when not
+// Client calls the API at BaseURL with an optional bearer key. Tenant, when not
 // empty, names the sub-tenant a partner API key acts in.
 type Client struct {
 	BaseURL string
@@ -29,13 +30,14 @@ type Client struct {
 // Problem is an RFC 9457 problem document, or the bare status of an error
 // response that carried none; Document tells the two apart.
 type Problem struct {
-	Document bool                `json:"-"`
-	Type     string              `json:"type"`
-	Title    string              `json:"title"`
-	Status   int                 `json:"status"`
-	Detail   string              `json:"detail"`
-	Instance string              `json:"instance"`
-	Errors   map[string][]string `json:"errors"`
+	RetryAfter time.Duration       `json:"-"`
+	Document   bool                `json:"-"`
+	Type       string              `json:"type"`
+	Title      string              `json:"title"`
+	Status     int                 `json:"status"`
+	Detail     string              `json:"detail"`
+	Instance   string              `json:"instance"`
+	Errors     map[string][]string `json:"errors"`
 }
 
 func (p *Problem) Error() string {
@@ -46,8 +48,8 @@ func (p *Problem) Error() string {
 	return message
 }
 
-// ErrRedirect is returned for a response that redirects. Every request
-// carries the API key, and some a secret in its body, so none is sent on to
+// ErrRedirect is returned for a response that redirects. A request
+// may carry an API key or a secret in the body, so none is sent on to
 // wherever a redirect points.
 var ErrRedirect = errors.New("the API answered with a redirect, which is not followed: check the API URL")
 
@@ -160,7 +162,9 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	if c.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.APIKey)
+	}
 	req.Header.Set("User-Agent", "envelane-cli")
 	if c.Tenant != "" {
 		req.Header.Set("X-Envelane-Tenant", c.Tenant)
@@ -174,6 +178,9 @@ func problem(resp *http.Response, raw []byte) *Problem {
 		p.Document = json.Unmarshal(raw, p) == nil
 	}
 	p.Status = resp.StatusCode
+	if seconds, err := strconv.ParseUint(resp.Header.Get("Retry-After"), 10, 32); err == nil {
+		p.RetryAfter = time.Duration(seconds) * time.Second
+	}
 	if p.Title == "" {
 		p.Title = http.StatusText(resp.StatusCode)
 	}

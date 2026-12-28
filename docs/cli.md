@@ -68,10 +68,28 @@ The config file is `$XDG_CONFIG_HOME/envelane/config.json` (default
 `~/.config/envelane/config.json`), mode `0600` in a `0700` directory.
 
 ```sh
-envelane auth login     # key from --api-key, ENVELANE_API_KEY or a line on stdin; saved with the API URL once the API accepts it
-envelane auth status    # which API and key are in use, and whether the API accepts the key
-envelane auth logout    # removes the config file
+envelane auth login                     # open the browser
+envelane auth login --no-browser        # print a link to open on another device
+envelane auth login --name "Work Mac"   # label the device instead of using its hostname
+envelane auth login --with-token        # enter an existing key with input hidden
+envelane auth status                    # check the active key and API URL
+envelane auth logout                    # remove the local config file
 ```
+
+For browser login, compare the code in the terminal with the one in the browser.
+Choose a workspace and click **Authorize CLI** within 10 minutes. Only an owner
+or admin can approve. Approval creates a key with your full workspace permissions.
+Revoke it under **Dashboard → Developers → API Keys**. Logging out only removes
+the local copy.
+
+For a partner or limited-scope key, use `--with-token`. It reads one line from
+a pipe or hides input in a terminal. For CI, set `ENVELANE_API_KEY` and run
+commands directly. If `--api-key` or `ENVELANE_API_KEY` is set, `auth login`
+verifies and saves that key without opening a browser or prompting. Avoid
+putting secrets in shell history.
+
+With `--json`, login writes the result to stdout and browser instructions to
+stderr. The result never includes the secret key.
 
 ## Commands
 
