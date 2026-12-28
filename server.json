@@ -3,7 +3,7 @@
   "name": "com.envelane/email",
   "title": "Envelane Email",
   "description": "Hosted MCP email server for AI agents with scoped inboxes, approval queues, and send guardrails.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "repository": {
     "url": "https://github.com/envelane/envelane",
     "source": "github"

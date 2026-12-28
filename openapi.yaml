@@ -17,7 +17,7 @@ info:
       custom mail servers.
     - **Autonomous AI Agents:** Provision isolated agent inboxes (zero-DNS `agent_sandbox`
       or dedicated `agent_custom` subdomains), search mailboxes with JMAP full-text
-      queries, receive real-time events via HMAC-signed webhooks or SSE, and call eight
+      queries, receive real-time events via HMAC-signed webhooks or SSE, and call nine
       tenant-scoped tools over Streamable HTTP MCP (`/v1/mcp`).
 
     ### Anti-Abuse & Outbound Isolation
@@ -69,6 +69,9 @@ x-mcp-server:
     - name: envelane_create_inbox
       operationId: createInbox
       description: Provision a new scoped AI agent inbox on an agent_sandbox or agent_custom domain.
+    - name: envelane_list_inboxes
+      operationId: listInboxes
+      description: List inbox IDs and addresses visible to this key with inboxes:read or inboxes:write. Filter by inbox_type and paginate with cursor and limit.
     - name: envelane_list_messages
       operationId: listMessages
       description: List recent email messages or threads in an agent inbox with optional unread/sender filters and full-text search.
@@ -1159,6 +1162,7 @@ paths:
     get:
       operationId: listInboxes
       tags: [Inboxes]
+      x-mcp-tool: envelane_list_inboxes
       summary: List human mailboxes and AI agent inboxes for a tenant
       parameters:
         - name: tenant_id
@@ -1657,7 +1661,7 @@ paths:
       security:
         - bearerApiKey: []
       summary: Mark read or unread and move a message
-      description: Requires messages:read and inboxes:write.
+      description: Requires messages:read and either messages:write (recommended) or inboxes:write.
       requestBody:
         description: Changes
         required: true
@@ -1679,7 +1683,7 @@ paths:
       security:
         - bearerApiKey: []
       summary: Permanently delete a message
-      description: Requires messages:read and inboxes:write. Move to trash for reversible removal.
+      description: Requires messages:read and either messages:write (recommended) or inboxes:write. Move to trash for reversible removal.
       responses:
         '204': { description: Message deleted }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -2173,7 +2177,7 @@ paths:
     get:
       operationId: listApprovals
       tags: [Approvals]
-      summary: List approval requests, oldest first
+      summary: List messages held for human approval, oldest first
       description: Requires `messages:read`.
       security:
         - bearerApiKey: []
@@ -2201,7 +2205,7 @@ paths:
       operationId: approveApproval
       tags: [Approvals]
       summary: Approve a held message and hand it to the mail server
-      description: Requires `messages:read` and `inboxes:write`. Only pending requests can be decided.
+      description: Use a reviewer API key with `messages:read` and `inboxes:write` and without `messages:send`. Only pending requests can be decided. A message held for operator review returns `held`. When delivery fails the request stays `pending` and the approval can be repeated.
       security:
         - bearerApiKey: []
         - oauth2: [messages:read, inboxes:write]
@@ -2232,8 +2236,8 @@ paths:
     post:
       operationId: rejectApproval
       tags: [Approvals]
-      summary: Reject a held message without sending it
-      description: Requires `messages:read` and `inboxes:write`. Only pending requests can be decided.
+      summary: Reject a held message; it is never sent
+      description: Use a reviewer API key with `messages:read` and `inboxes:write` and without `messages:send`. Only pending requests can be decided.
       security:
         - bearerApiKey: []
         - oauth2: [messages:read, inboxes:write]
@@ -2265,7 +2269,7 @@ paths:
       summary: Streamable HTTP Model Context Protocol (MCP) JSON-RPC 2.0 endpoint
       description: |
         Allows MCP-compatible AI agents to discover (`tools/list`) and invoke (`tools/call`)
-        email tools (`envelane_create_inbox`, `envelane_list_messages`, `envelane_read_message`,
+        email tools (`envelane_create_inbox`, `envelane_list_inboxes`, `envelane_list_messages`, `envelane_read_message`,
         `envelane_update_message`, `envelane_delete_message`, `envelane_download_attachment`,
         `envelane_send_email`, `envelane_reply_thread`) over Streamable HTTP with optional SSE
         notifications for inbound messages.
@@ -2292,10 +2296,11 @@ paths:
                   params:
                     name: envelane_send_email
                     arguments:
-                      inbox_id: 2f5b4a78-9d21-4d8e-a123-7b6543210fed
-                      to: ["vendor@partner.de"]
-                      subject: "Invoice #2026-412 Confirmation"
-                      body_markdown: "Confirmed receipt of invoice #2026-412. Payment scheduled for Friday."
+                      input:
+                        inbox_id: 2f5b4a78-9d21-4d8e-a123-7b6543210fed
+                        to: ["vendor@partner.de"]
+                        subject: "Invoice #2026-412 Confirmation"
+                        body_markdown: "Confirmed receipt of invoice #2026-412. Payment scheduled for Friday."
       responses:
         '200':
           description: JSON-RPC 2.0 MCP response (or SSE stream when client accepts `text/event-stream`)
@@ -2335,6 +2340,7 @@ components:
             domains:write: Manage domains and DNS verification
             inboxes:write: Provision and suspend inboxes
             messages:read: Read inbox messages
+            messages:write: Update and delete messages with messages:read
             messages:send: Send outbound emails subject to guardrails
 
   headers:
@@ -2888,7 +2894,7 @@ components:
         type: string
         enum: ['partner:read', 'partner:write', 'api_keys:read', 'api_keys:write', 'tenants:read',
           'tenants:write', 'domains:read', 'domains:write', 'inboxes:read', 'inboxes:write', 'messages:read',
-          'messages:send', 'webhooks:read', 'webhooks:write']
+          'messages:write', 'messages:send', 'webhooks:read', 'webhooks:write']
 
     PartnerApiKey:
       type: object

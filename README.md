@@ -18,10 +18,11 @@ Authorization: Bearer envl_...
 
 Merge the matching [preset](mcp/) into your client's configuration. For Claude Code use [project `.mcp.json`](mcp/claude-code.json). For Cursor use [`.cursor/mcp.json`](mcp/cursor.json). For [other HTTP clients](mcp/streamable-http.json), substitute the key at runtime. The [MCP Registry manifest](server.json) describes the endpoint and required header.
 
-Start with `envelane_list_messages` and an inbox ID. The [MCP server](https://envelane.com/mcp-email-server) exposes eight tools.
+Use `envelane_list_inboxes` to find visible inbox IDs or, if your key has only `messages:*` scopes, pass a known inbox ID directly to `envelane_list_messages`. The [MCP server](https://envelane.com/mcp-email-server) exposes nine tools.
 
 | Task | Tools |
 | --- | --- |
+| List visible inboxes and their IDs (requires `inboxes:read` or `inboxes:write`) | `envelane_list_inboxes` |
 | Provision an agent inbox with a workspace key | `envelane_create_inbox` |
 | Search mail, read a message or fetch an attachment | `envelane_list_messages`, `envelane_read_message`, `envelane_download_attachment` |
 | Mark or move a message, or permanently delete it | `envelane_update_message`, `envelane_delete_message` |

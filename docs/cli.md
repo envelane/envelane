@@ -82,6 +82,11 @@ or admin can approve. Approval creates a key with your full workspace permission
 Revoke it under **Dashboard → Developers → API Keys**. Logging out only removes
 the local copy.
 
+The browser login key can list held messages. Like any key with `messages:send`,
+it cannot approve or reject them. Use the web dashboard or pass a dedicated
+reviewer key via `ENVELANE_API_KEY` or `--api-key`. Grant it `messages:read`
+and `inboxes:write` and omit `messages:send`.
+
 For a partner or limited-scope key, use `--with-token`. It reads one line from
 a pipe or hides input in a terminal. For CI, set `ENVELANE_API_KEY` and run
 commands directly. If `--api-key` or `ENVELANE_API_KEY` is set, `auth login`
@@ -118,8 +123,8 @@ envelane inboxes suspend <inbox-id> --reason "spam run" [--scope outbound_only|f
 envelane inboxes resume <inbox-id>
 
 envelane approvals list [--status pending|delivering|approved|rejected]
-envelane approvals approve <approval-id>
-envelane approvals reject <approval-id>
+ENVELANE_API_KEY="$REVIEWER_KEY" envelane approvals approve <approval-id>
+ENVELANE_API_KEY="$REVIEWER_KEY" envelane approvals reject <approval-id>
 
 envelane mail list <inbox-id> [--unread] [--limit 25] [--cursor <cursor>]
 envelane mail send <inbox-id> --to a@x.example,b@x.example --subject "Hi" --body "Hello" [--cc c@x.example]
