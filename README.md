@@ -1,11 +1,20 @@
 # Envelane Developer Hub
 
-Run team email on your domain and give each AI agent a separate inbox. Both lanes share a workspace. Agent mail uses a separate outbound IP pool, so automated sends stay off the team's delivery path.
+**[envelane.com](https://envelane.com)** · **[Start Free Sandbox](https://envelane.com/register)** · **[MCP Email Server](https://envelane.com/mcp-email-server)** · **[Developer Docs](https://envelane.com/docs)** · **[Glama Connector (TDQS Grade A)](https://glama.ai/mcp/connectors/com.envelane/email)**
+
+Custom-domain email for your team and reputation-isolated inboxes for your AI agents in one workspace. Agent mail routes through a physically separate outbound IP pool (`agent-mx1.envelane.dev`), keeping automated sends completely off your primary company domain (`mx1.envelane.com`).
 
 | Lane | How it works |
 | --- | --- |
 | **Team email** | Connect mail clients over IMAP, SMTP or [JMAP](https://envelane.com/encrypted-jmap-email). Sync calendars over CalDAV and contacts over CardDAV. Microsoft Exchange clients can use MAPI, EWS and ActiveSync. Manage identities with OIDC and SCIM 2.0, and protect mail with S/MIME or OpenPGP. |
-| **Agent inboxes** | Use REST or Streamable HTTP MCP to read and send mail. Follow events over SSE or receive HMAC-SHA256 webhooks. Rate limits, recipient policies, human approvals and instant kill switches apply across clients. |
+| **Agent inboxes** | Read, search and send mail over REST or Streamable HTTP MCP. Follow live events over SSE or receive signed HMAC-SHA256 webhooks. Rate limits, recipient allowlists, human approval queues and instant kill switches apply across every surface. |
+
+## Why teams run agent email on Envelane
+
+- **Zero-DNS sandbox in under 60 seconds:** Provision a pre-verified `<workspace>.envelane.dev` inbound sandbox immediately — no credit card or DNS edits required. Paid plans with custom domains and outbound sending start at **$9/month**.
+- **Inbox-scoped credentials & separation of duties:** Lock `envl_...` Bearer API keys to individual inbox IDs and least-privilege scopes (`inboxes:*`, `messages:read`, `messages:write`, `messages:send`). Keys holding `messages:send` cannot self-approve held messages.
+- **Server-side send guardrails:** Enforce `inbound_only`, `allowlist_only` or `rate_limited` policies per inbox, hold first-contact external recipient domains for human review, and pause any inbox instantly (`outbound_only` or `full_lockout`).
+- **EU AES-256-GCM storage:** Mailboxes and daily encrypted backups are hosted in the European Union with 1-click streaming `.mbox` `.zip` exports and zero vendor lock-in.
 
 ## Connect an MCP client
 
@@ -16,17 +25,17 @@ POST https://api.envelane.dev/v1/mcp
 Authorization: Bearer envl_...
 ```
 
-Merge the matching [preset](mcp/) into your client's configuration. For Claude Code use [project `.mcp.json`](mcp/claude-code.json). For Cursor use [`.cursor/mcp.json`](mcp/cursor.json). For [other HTTP clients](mcp/streamable-http.json), substitute the key at runtime. The [MCP Registry manifest](server.json) describes the endpoint and required header.
+Merge the matching [preset](mcp/) into your client's configuration. For Claude Code use [project `.mcp.json`](mcp/claude-code.json). For Cursor use [`.cursor/mcp.json`](mcp/cursor.json). For [other HTTP clients](mcp/streamable-http.json), substitute the key at runtime. You can also export ready-to-paste client snippets via `envelane mcp export --client claude|codex|http`. The [MCP Registry manifest](server.json) describes the endpoint and required header.
 
-Use `envelane_list_inboxes` to find visible inbox IDs or, if your key has only `messages:*` scopes, pass a known inbox ID directly to `envelane_list_messages`. The [MCP server](https://envelane.com/mcp-email-server) exposes nine tools.
+Use `envelane_list_inboxes` to find visible inbox IDs or, if your key has only `messages:*` scopes, pass a known inbox ID directly to `envelane_list_messages`. The [MCP server](https://envelane.com/mcp-email-server) exposes nine tools (scored **TDQS Grade A** across all tools):
 
-| Task | Tools |
-| --- | --- |
-| List visible inboxes and their IDs (requires `inboxes:read` or `inboxes:write`) | `envelane_list_inboxes` |
-| Provision an agent inbox with a workspace key | `envelane_create_inbox` |
-| Search mail, read a message or fetch an attachment | `envelane_list_messages`, `envelane_read_message`, `envelane_download_attachment` |
-| Mark or move a message, or permanently delete it | `envelane_update_message`, `envelane_delete_message` |
-| Send a new message or reply in an existing thread | `envelane_send_email`, `envelane_reply_thread` |
+| Task | Tools | Required Scopes |
+| --- | --- | --- |
+| Discover visible inboxes and their IDs | `envelane_list_inboxes` | `inboxes:read` or `inboxes:write` |
+| Provision a scoped agent inbox (workspace key) | `envelane_create_inbox` | `inboxes:write` |
+| Search mail, read a message or fetch an attachment | `envelane_list_messages`, `envelane_read_message`, `envelane_download_attachment` | `messages:read` |
+| Mark read/unread, move across folders or permanently delete | `envelane_update_message`, `envelane_delete_message` | `messages:read` + `messages:write` |
+| Send a new email or reply preserving RFC 5322 thread headers | `envelane_send_email`, `envelane_reply_thread` | `messages:send` |
 
 ## Install the CLI
 

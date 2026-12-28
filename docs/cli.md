@@ -40,7 +40,7 @@ From the CLI root, build `linux-arm64`, `linux-amd64`, `darwin-arm64` and
 `darwin-amd64` binaries with CGO disabled and check their SHA-256 hashes.
 
 ```sh
-VERSION=v0.2.1 ./scripts/build-release.sh
+VERSION=v0.2.3 ./scripts/build-release.sh
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
