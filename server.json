@@ -3,7 +3,7 @@
   "name": "com.envelane/email",
   "title": "Envelane Email",
   "description": "Give AI agents dedicated email inboxes with send limits, human approvals, and a kill switch.",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "repository": {
     "url": "https://github.com/envelane/envelane",
     "source": "github"
@@ -28,14 +28,14 @@
       "headers": [
         {
           "name": "Authorization",
-          "description": "Envelane API key (workspace-wide or inbox-scoped, prefixed envl_) sent as a Bearer token",
-          "isRequired": true,
+          "description": "Interactive clients sign in via OAuth 2.1. Headless agents can send a Bearer API key (envl_...).",
+          "isRequired": false,
           "isSecret": true,
           "value": "Bearer {api_key}",
           "variables": {
             "api_key": {
-              "description": "Envelane API key from Dashboard -> Developers -> API Keys",
-              "isRequired": true,
+              "description": "Optional envl_... key for scripts from Developers → API Keys. Omit for OAuth 2.1.",
+              "isRequired": false,
               "isSecret": true,
               "placeholder": "envl_..."
             }
