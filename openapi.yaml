@@ -1,15 +1,15 @@
 openapi: 3.1.0
 info:
-  title: Envelane Control Plane API
+  title: Envelane Email API
   version: 0.2.0
-  summary: Multi-tenant Email-as-a-Service API for Private/SMB/Enterprise mailboxes and autonomous AI Agents
+  summary: REST, SSE, and Streamable HTTP MCP API for custom-domain mailboxes and isolated AI agent inboxes
   description: |
     Public REST, SSE, and Model Context Protocol (MCP) endpoints for managing
     mail on Envelane Cloud and custom mail servers. Errors are returned as
     RFC 9457 `application/problem+json` documents.
 
     ### Audiences
-    - **Human Cloud Customers (Private / SMB / Enterprise):** Provision tenants, custom
+    - **Team & Business Mail (Private / SMB / Enterprise):** Create workspaces, custom
       domains with automated RSA-2048 DKIM and asynchronous DNS verification, human
       mailboxes (IMAP/SMTP/JMAP, with filtered public JMAP gateway at `jmap.envelane.com`
       and hosted client discovery on `autoconfig.envelane.com` / `autodiscover.envelane.com`),

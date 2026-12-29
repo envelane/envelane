@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.envelane/email",
   "title": "Envelane Email",
-  "description": "Hosted MCP email server for AI agents with scoped inboxes, approval queues, and send guardrails.",
-  "version": "0.2.2",
+  "description": "Give AI agents dedicated email inboxes with send limits, human approvals, and a kill switch.",
+  "version": "0.2.3",
   "repository": {
     "url": "https://github.com/envelane/envelane",
     "source": "github"
