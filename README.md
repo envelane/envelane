@@ -1,6 +1,6 @@
 # Envelane — Email for Your Team and Your AI Agents
 
-**[envelane.com](https://envelane.com)** · **[Request Beta Invite](https://envelane.com/register?intent=agent)** · **[MCP Email Server](https://envelane.com/mcp-email-server)** · **[Developer Docs](https://envelane.com/docs)** · **[Glama Connector (TDQS Grade A)](https://glama.ai/mcp/connectors/com.envelane/email)**
+**[envelane.com](https://envelane.com)** · **[Get Started](https://envelane.com/register?intent=agent)** · **[MCP Email Server](https://envelane.com/mcp-email-server)** · **[Developer Docs](https://envelane.com/docs)** · **[Glama Connector (TDQS Grade A)](https://glama.ai/mcp/connectors/com.envelane/email)**
 
 Run business email on your own domain in the apps your team already uses. Give each AI agent a dedicated inbox with send limits, human approvals, and an instant kill switch. Agent mail uses its own subdomain and a physically separate outbound IP pool to keep automated sends isolated from your primary company domain.
 
@@ -11,7 +11,7 @@ Run business email on your own domain in the apps your team already uses. Give e
 
 ## Why teams run agent email on Envelane
 
-- **Zero-DNS sandbox.** During the private beta, invited workspaces can set up an inbound sandbox at `<workspace>.envelane.dev` in under 60 seconds. No credit card or DNS edits required. Paid plans for custom domains and outbound sending start at **$9/month**.
+- **Zero-DNS sandbox.** New workspaces can set up an inbound sandbox at `<workspace>.envelane.dev` in under 60 seconds — no credit card or DNS edits required. Paid plans for custom domains and outbound sending start at **$9/month**.
 - **Separate outbound hosts.** Agent mail goes through `agent-mx1.envelane.dev` and team mail through `mx1.envelane.com`.
 - **Inbox-scoped credentials & separation of duties:** Lock `envl_...` Bearer API keys to individual inbox IDs and least-privilege scopes (`inboxes:*`, `messages:read`, `messages:write`, `messages:send`). Keys holding `messages:send` cannot self-approve held messages.
 - **Server-side send guardrails:** Enforce `inbound_only`, `allowlist_only` or `rate_limited` policies per inbox, hold first-contact external recipient domains for human review, and pause any inbox instantly (`outbound_only` or `full_lockout`).
