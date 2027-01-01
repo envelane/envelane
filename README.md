@@ -6,7 +6,7 @@ Run business email on your own domain in the apps your team already uses. Give e
 
 | Mailboxes | How they work |
 | --- | --- |
-| **Team email** | Connect mail clients over IMAP, SMTP or [JMAP](https://envelane.com/encrypted-jmap-email). Sync calendars over CalDAV and contacts over CardDAV. Microsoft Exchange clients can use MAPI, EWS and ActiveSync. Manage identities with OIDC and SCIM 2.0, and protect mail with S/MIME or OpenPGP. |
+| **Team email** | Connect mail clients over IMAP, SMTP or [JMAP](https://envelane.com/encrypted-jmap-email), or let AI assistants read and triage selected mailboxes over Streamable HTTP MCP. Sync calendars over CalDAV and contacts over CardDAV. Microsoft Exchange clients can use MAPI, EWS and ActiveSync. Manage identities with OIDC and SCIM 2.0, and protect mail with S/MIME or OpenPGP. |
 | **Agent inboxes** | Read, search and send mail over REST or Streamable HTTP MCP. Follow live events over SSE or receive signed HMAC-SHA256 webhooks. Rate limits, recipient allowlists, human approval queues and instant kill switches apply across every surface. |
 
 ## Why teams run agent email on Envelane
@@ -19,14 +19,16 @@ Run business email on your own domain in the apps your team already uses. Give e
 
 ## Connect an MCP client
 
-Create a key in **Dashboard → Developers → API Keys**. Scope it to one inbox unless the client needs to create inboxes. Make the key available to your client as `ENVELANE_API_KEY`.
+For interactive clients (Claude, ChatGPT, Codex), add `https://api.envelane.dev/v1/mcp` and sign in with **OAuth 2.1** — choose your workspace, scopes, and specific personal, shared, or agent mailboxes on the consent screen.
+
+For headless agents and scripts, create a key in **Dashboard → Developers → API Keys**, scope it to specific inboxes unless the client needs to create inboxes, and set `ENVELANE_API_KEY`:
 
 ```http
 POST https://api.envelane.dev/v1/mcp
 Authorization: Bearer envl_...
 ```
 
-Merge the matching [preset](mcp/) into your client's configuration. For Claude Code use [project `.mcp.json`](mcp/claude-code.json). For Cursor use [`.cursor/mcp.json`](mcp/cursor.json). For [other HTTP clients](mcp/streamable-http.json), substitute the key at runtime. You can also export ready-to-paste client snippets via `envelane mcp export --client claude|codex|http`. The [MCP Registry manifest](server.json) describes the endpoint and required header.
+Merge the matching [preset](mcp/) into your client's configuration. For Claude Code use [project `.mcp.json`](mcp/claude-code.json). For Cursor use [`.cursor/mcp.json`](mcp/cursor.json). For [other HTTP clients](mcp/streamable-http.json), substitute the key at runtime. You can also export ready-to-paste client snippets via `envelane mcp export --client claude|codex|http`. The [MCP Registry manifest](server.json) describes the endpoint and optional Bearer header.
 
 Use `envelane_list_inboxes` to find visible inbox IDs or, if your key has only `messages:*` scopes, pass a known inbox ID directly to `envelane_list_messages`. The [MCP server](https://envelane.com/mcp-email-server) exposes nine tools (scored **TDQS Grade A** across all tools):
 

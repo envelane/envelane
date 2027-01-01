@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.envelane/email",
   "title": "Envelane Email",
-  "description": "Give AI agents dedicated email inboxes with send limits, human approvals, and a kill switch.",
-  "version": "0.2.4",
+  "description": "Let AI assistants read and send team email, or give agents guarded inboxes with human approvals.",
+  "version": "0.2.5",
   "repository": {
     "url": "https://github.com/envelane/envelane",
     "source": "github"
